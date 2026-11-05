@@ -520,6 +520,100 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
         return $armTotals;
 	}
     
+	public function downloadScheduleOfEventsCsv($record) {
+		$budget_data = $this->getBudgetTableData($record);
+		if (empty($budget_data)) {
+			return;
+		}
+		$budget_data = json_decode($budget_data, true);
+		
+		$params = [
+			"project_id" => $this->getProjectId(),
+			"return_format" => "array",
+			"records" => "$record",
+			"fields" => ['idc_rate']
+		];
+		$idc_data = \REDCap::getData($params)[$record];
+		$idc_rate = 0;
+		if (!empty($idc_data)) {
+			$idc_data = reset($idc_data);
+			$idc_rate = $idc_data['idc_rate'];
+		}
+		
+		header('Content-Type: text/csv');
+		header("Content-Disposition: attachment; filename=\"schedule_of_events_$record.csv\"");
+		$out = fopen('php://output', 'w');
+		
+		foreach ($budget_data['arms'] as $arm_i => $arm) {
+			$visits = [];
+			foreach ($arm['visits'] as $visit_i => $visit) {
+				if (empty($visit)) {continue;}
+				$visit['procedure_map'] = array_column($visit['procedure_counts'], 'count', 'name');
+				$visit['effort_map'] = array_column($visit['effort_counts'], 'count', 'name');
+				$visits[$visit_i] = $visit;
+			}
+			
+			$arm_label = 'ARM ' . ($arm_i + 1);
+			if (!empty($arm['name'])) {
+				$arm_label.= ': ' . $arm['name'];
+			}
+			fputcsv($out, [$arm_label], ',', '"', '');
+			
+			$row = ['Procedural Costs'];
+			foreach ($visits as $visit_i => $visit) {
+				$row[] = trim("Visit $visit_i: " . $visit['name'], ': ');
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			foreach ($budget_data['procedures'] as $procedure) {
+				$row = [$procedure['name']];
+				foreach ($visits as $visit) {
+					$row[] = $visit['procedure_map'][$procedure['name']] ?? 0;
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			$row = ['Total $$'];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['procedure_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			fputcsv($out, ['Effort Costs (hours)'], ',', '"', '');
+			foreach ($budget_data['efforts'] as $effort) {
+				$row = [$effort['name'] . ' ($' . $effort['cost'] . '/hr)'];
+				foreach ($visits as $visit) {
+					$row[] = number_format((float)($visit['effort_map'][$effort['name']] ?? 0), 1);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			$row = ['Total Effort $$'];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['effort_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			fputcsv($out, ['Costs Summary'], ',', '"', '');
+			$summary_rows = [
+				'Procedural + Effort = Visit Total' => 'total',
+				"IDC ($idc_rate%) x Visit Total = IDC for Visit" => 'idc_percent',
+				'IDC for Visit + Visit Total = Total w/IDC' => 'idc_total'
+			];
+			foreach ($summary_rows as $label => $key) {
+				$row = [$label];
+				foreach ($visits as $visit) {
+					$row[] = self::round2Dec($visit['summary_totals'][$key]);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			
+			fwrite($out, "\n");
+		}
+		
+		fclose($out);
+	}
+    
     public static function round2Dec($number) {
         return number_format(round((float)$number,2), 2, '.', '');
     }
@@ -830,6 +924,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		<!--SCHEDULE OF EVENTS REVIEW-->
 		<div class='pbb pba'>
 		<h5 class="table_title"><u>SCHEDULE OF EVENTS REVIEW</u></h5>
+		<div class="soe_download"><a href="<?= $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record" ?>">Download Schedule of Events (CSV)</a></div>
 
 		<?php $armTotals = $this->showStaticScheduleArms($budget_data, $arms_and_visits_survey_link); ?>
 		</div>

@@ -110,3 +110,8 @@ td.currency {
 		margin-top: 20px;
 	}
 }
+#cc_summary .soe_download {
+	align-self: start;
+	margin-left: 12%;
+	margin-bottom: 8px;
+}
