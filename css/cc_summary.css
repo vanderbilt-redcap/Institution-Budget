@@ -113,6 +113,9 @@ td.currency {
 	.extra-top-space {
 		margin-top: 20px;
 	}
+	.header_info {
+		display: none;
+	}
 }
 
 #cc_summary .soe_download {
@@ -120,6 +123,4 @@ td.currency {
 	margin-left: 12%;
 	margin-bottom: 8px;
 }
-.header_info {
-	display: none;
-}
+
