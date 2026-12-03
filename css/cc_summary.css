@@ -29,6 +29,10 @@ table.cc_rev_table, .cc_rev_table td, .cc_rev_table th, table.sites_contact_info
 	padding: 6px 18px 24px 18px;
 }
 
+.cc_rev_table th[title] {
+	cursor: help;
+}
+
 .table_title {
 	font-weight: 200;
 	font-size: 1.5rem;
@@ -110,8 +114,12 @@ td.currency {
 		margin-top: 20px;
 	}
 }
+
 #cc_summary .soe_download {
 	align-self: start;
 	margin-left: 12%;
 	margin-bottom: 8px;
+}
+.header_info {
+	display: none;
 }
