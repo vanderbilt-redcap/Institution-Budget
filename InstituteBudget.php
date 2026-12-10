@@ -746,7 +746,6 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		$arms_and_visits_survey_link = \REDCap::getSurveyLink($record, "schedule_of_events", $event_id);
 		
 		?>
-		<button type="button" class="btn btn-primary" style="margin: 8px;" onclick="window.print()">Print</button>
 		<div id="cc_summary">
 		<h3>BUDGET FEASIBILITY SUMMARY PAGE FOR COORDINATING CENTER</h3>
 		
@@ -1040,6 +1039,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 						div.html(data);
 					});
 				}
+				// print button goes with the survey buttons at the end of the page
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
+				$("button.print_summary").button();
 			});
 		</script>
 		<?php
@@ -1434,14 +1436,14 @@ HEREDOC;
 		$td1 = $cc_data['cc_contact_person_fn'] . ' ' . $cc_data['cc_contact_person_ln'] . '<br/>' . $cc_data['cc_email'] . '<br/>' . $cc_data['cc_phone_number'];
 		$funding_mechanism = $cc_data['funding_mechanism'] ?? $cc_data['funding_other'];
 		
-		$survey_link = \REDCap::getSurveyLink($cc_data['record_id'], $this->study_intake_form_name, $cc_data['event_id']);
+		$survey_link = \REDCap::getSurveyLink($cc_data[$this->getRecordIdField()], $this->study_intake_form_name, $this->getFirstEventId());
 		
 		if (!empty($cc_data['protocol_synopsis'])) {
 			$project_id = $this->getProjectId();
 			$page = $this->study_intake_form_name;
 			$edoc_id = $cc_data['protocol_synopsis'];
 			$edoc_id_hash = \Files::docIdHash($edoc_id);
-			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data['record_id']}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
+			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data[$this->getRecordIdField()]}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
 			$protocol_link = "<a href='$protocol_link'>Protocol Synopsis File</a>";
 		} else {
 			$protocol_link = "<small style='font-weight: bold; color: #777;'>(No protocol synopsis file attached)</small>";
@@ -1516,7 +1518,7 @@ HEREDOC;
 			$page = $this->study_intake_form_name;
 			$edoc_id = $cc_data['protocol_synopsis'];
 			$edoc_id_hash = \Files::docIdHash($edoc_id);
-			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data['record_id']}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
+			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data[$this->getRecordIdField()]}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
 			$protocol_link = "<a href='$protocol_link'>Protocol Synopsis File</a>";
 		} else {
 			$protocol_link = "<small style='font-weight: bold; color: #777;'>(No protocol synopsis file attached)</small>";
