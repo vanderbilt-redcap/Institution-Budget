@@ -28,6 +28,8 @@
 
 div#arm_tables {
 	margin: auto;
+	/* without this the auto margins size it to the full table, so the page scrolls instead of each section */
+	max-width: 100%;
 }
 .arm_table {
 	display: none;
@@ -65,6 +67,14 @@ div#arm_tables {
 }
 .soe_rows .soe_scroll {
 	max-height: 40vh;
+}
+/* extra scrollbar above the visit header row, budget.js keeps it in step with the sections */
+.soe_top_scroll .soe_scroll {
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+.soe_top_spacer {
+	height: 1px;
 }
 .soe_section_title {
 	background-color: #32344F;
