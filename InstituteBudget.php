@@ -553,9 +553,12 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				$visits[$visit_i] = $visit;
 			}
 			
-			$arm_label = 'ARM ' . ($arm_i + 1);
-			if (!empty($arm['name'])) {
-				$arm_label.= ': ' . $arm['name'];
+			$arm_num = $arm_i + 1;
+			$arm_name = trim($arm['name'] ?? '');
+			$arm_label = "ARM $arm_num";
+			// only add the arm name if it says more than the arm number
+			if ($arm_name !== '' && $arm_name !== (string)$arm_num) {
+				$arm_label.= ': ' . $arm_name;
 			}
 			fputcsv($out, [$arm_label], ',', '"', '');
 			
