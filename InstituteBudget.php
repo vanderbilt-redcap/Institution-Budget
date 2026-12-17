@@ -926,7 +926,6 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		<!--SCHEDULE OF EVENTS REVIEW-->
 		<div class='pbb pba'>
 		<h5 class="table_title"><u>SCHEDULE OF EVENTS REVIEW</u></h5>
-		<div class="soe_download"><a href="<?= $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record" ?>">Download Schedule of Events (CSV)</a></div>
 
 		<?php $armTotals = $this->showStaticScheduleArms($budget_data, $arms_and_visits_survey_link); ?>
 		</div>
@@ -1116,6 +1115,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 	
 	public function replaceCCSummaryReviewField($record, $instance, $event_id) {
 		$cc_html_url = $this->getUrl("cc_summary.php");
+		$soe_csv_url = $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record";
+		// csv has nothing to download until the SoE is saved
+		$soe_csv_disabled = empty($this->getBudgetTableData($record)) ? 'disabled' : '';
 		$cc_replace_field = "summary_review_upload";
 		?>
 		<script type="text/javascript">
@@ -1137,9 +1139,10 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 						div.html(data);
 					});
 				}
-				// print button goes with the survey buttons at the end of the page
+				// csv and print buttons go with the survey buttons at the end of the page
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Download full Schedule of Events (CSV)</button></td></tr>");
 				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
-				$("button.print_summary").button();
+				$("button.soe_csv, button.print_summary").button();
 			});
 		</script>
 		<?php

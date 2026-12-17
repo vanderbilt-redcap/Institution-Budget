@@ -117,10 +117,3 @@ td.currency {
 		display: none;
 	}
 }
-
-#cc_summary .soe_download {
-	align-self: start;
-	margin-left: 12%;
-	margin-bottom: 8px;
-}
-
