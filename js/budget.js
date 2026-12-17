@@ -208,6 +208,7 @@ Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs 
 		summary_body.append(summary_row);
 
 		// procedure and effort sections scroll on their own, the summary always shows in full
+		arm_table.prepend("<div class='soe_top_scroll'><div class='soe_scroll'><div class='soe_top_spacer'></div></div></div>");
 		arm_table.append(
 			Budget.makeSection(proc_body, 'soe_rows'),
 			"<div class='soe_section_title'>Effort Costs (hours)</div>",
@@ -217,7 +218,7 @@ Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs 
 		);
 
 		// fixed widths keep the visit columns lined up across the separate tables
-		arm_table.find('table.soe_table').css('width', 'calc(var(--soe-label-width) + ' + visit_count + ' * var(--soe-visit-width))');
+		arm_table.find('table.soe_table, .soe_top_spacer').css('width', 'calc(var(--soe-label-width) + ' + visit_count + ' * var(--soe-visit-width))');
 	}
 	
 	Budget.refreshProcedureCosts();
