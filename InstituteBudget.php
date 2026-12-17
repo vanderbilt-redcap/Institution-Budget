@@ -520,6 +520,103 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
         return $armTotals;
 	}
     
+	public function downloadScheduleOfEventsCsv($record) {
+		$budget_data = $this->getBudgetTableData($record);
+		if (empty($budget_data)) {
+			return;
+		}
+		$budget_data = json_decode($budget_data, true);
+		
+		$params = [
+			"project_id" => $this->getProjectId(),
+			"return_format" => "array",
+			"records" => "$record",
+			"fields" => ['idc_rate']
+		];
+		$idc_data = \REDCap::getData($params)[$record];
+		$idc_rate = 0;
+		if (!empty($idc_data)) {
+			$idc_data = reset($idc_data);
+			$idc_rate = $idc_data['idc_rate'];
+		}
+		
+		header('Content-Type: text/csv');
+		header("Content-Disposition: attachment; filename=\"schedule_of_events_$record.csv\"");
+		$out = fopen('php://output', 'w');
+		
+		foreach ($budget_data['arms'] as $arm_i => $arm) {
+			$visits = [];
+			foreach ($arm['visits'] as $visit_i => $visit) {
+				if (empty($visit)) {continue;}
+				$visit['procedure_map'] = array_column($visit['procedure_counts'], 'count', 'name');
+				$visit['effort_map'] = array_column($visit['effort_counts'], 'count', 'name');
+				$visits[$visit_i] = $visit;
+			}
+			
+			$arm_num = $arm_i + 1;
+			$arm_name = trim($arm['name'] ?? '');
+			$arm_label = "ARM $arm_num";
+			// only add the arm name if it says more than the arm number
+			if ($arm_name !== '' && $arm_name !== (string)$arm_num) {
+				$arm_label.= ': ' . $arm_name;
+			}
+			fputcsv($out, [$arm_label], ',', '"', '');
+			
+			$row = ['Procedural Costs'];
+			foreach ($visits as $visit_i => $visit) {
+				$row[] = trim("Visit $visit_i: " . $visit['name'], ': ');
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			foreach ($budget_data['procedures'] as $procedure) {
+				$row = [$procedure['name']];
+				foreach ($visits as $visit) {
+					$row[] = $visit['procedure_map'][$procedure['name']] ?? 0;
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			$row = ['Total $$'];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['procedure_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			fputcsv($out, ['Effort Costs (hours)'], ',', '"', '');
+			foreach ($budget_data['efforts'] as $effort) {
+				$row = [$effort['name'] . ' ($' . $effort['cost'] . '/hr)'];
+				foreach ($visits as $visit) {
+					$row[] = number_format((float)($visit['effort_map'][$effort['name']] ?? 0), 1);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			$row = ['Total Effort $$'];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['effort_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			fputcsv($out, ['Costs Summary'], ',', '"', '');
+			$summary_rows = [
+				'Procedural + Effort = Visit Total' => 'total',
+				"IDC ($idc_rate%) x Visit Total = IDC for Visit" => 'idc_percent',
+				'IDC for Visit + Visit Total = Total w/IDC' => 'idc_total'
+			];
+			foreach ($summary_rows as $label => $key) {
+				$row = [$label];
+				foreach ($visits as $visit) {
+					$row[] = self::round2Dec($visit['summary_totals'][$key]);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			
+			fwrite($out, "\n");
+		}
+		
+		fclose($out);
+	}
+    
     public static function round2Dec($number) {
         return number_format(round((float)$number,2), 2, '.', '');
     }
@@ -1018,6 +1115,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 	
 	public function replaceCCSummaryReviewField($record, $instance, $event_id) {
 		$cc_html_url = $this->getUrl("cc_summary.php");
+		$soe_csv_url = $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record";
+		// csv has nothing to download until the SoE is saved
+		$soe_csv_disabled = empty($this->getBudgetTableData($record)) ? 'disabled' : '';
 		$cc_replace_field = "summary_review_upload";
 		?>
 		<script type="text/javascript">
@@ -1039,9 +1139,10 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 						div.html(data);
 					});
 				}
-				// print button goes with the survey buttons at the end of the page
+				// csv and print buttons go with the survey buttons at the end of the page
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Download full Schedule of Events (CSV)</button></td></tr>");
 				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
-				$("button.print_summary").button();
+				$("button.soe_csv, button.print_summary").button();
 			});
 		</script>
 		<?php
