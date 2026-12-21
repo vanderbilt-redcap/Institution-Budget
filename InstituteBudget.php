@@ -92,7 +92,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				$fields[] = "cost$proc";
 				$fields[] = "cpt$proc";
 				$fields[] = "rtc_$proc";
-				$fields[] = "rtc_comments_$proc";
+				$fields[] = "comments_$proc";
 			}
 			$this->scheduleDataFields = $fields;
 		}
@@ -148,7 +148,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 					"cost" => $data["cost$proc_i"],
 					"cpt" => $data["cpt$proc_i"],
 					"routine_care_procedure_form" => $data["rtc_$proc_i"],
-					"comment" => $data["rtc_comments_$proc_i"]
+					"comment" => $data["comments_$proc_i"]
 				];
 			}
 		}
@@ -527,17 +527,34 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		}
 		$budget_data = json_decode($budget_data, true);
 		
+		$fields = ['idc_rate', 'proc'];
+		for ($proc = 1; $proc <= 100; $proc++) {
+			$fields[] = "procedure$proc";
+			$fields[] = "cpt$proc";
+			$fields[] = "cost$proc";
+			$fields[] = "comments_$proc";
+		}
 		$params = [
 			"project_id" => $this->getProjectId(),
 			"return_format" => "array",
 			"records" => "$record",
-			"fields" => ['idc_rate']
+			"fields" => $fields
 		];
-		$idc_data = \REDCap::getData($params)[$record];
+		$record_data = \REDCap::getData($params)[$record];
 		$idc_rate = 0;
-		if (!empty($idc_data)) {
-			$idc_data = reset($idc_data);
-			$idc_rate = $idc_data['idc_rate'];
+		$procedures = [];
+		if (!empty($record_data)) {
+			$record_data = reset($record_data);
+			$idc_rate = $record_data['idc_rate'];
+			// procedure info comes from the instrument fields so procedures added after the SoE was saved still show up
+			for ($proc = 1; $proc <= (int)$record_data['proc']; $proc++) {
+				$procedures[] = [
+					'name' => $record_data["procedure$proc"],
+					'cpt' => $record_data["cpt$proc"],
+					'cost' => $record_data["cost$proc"],
+					'comment' => $record_data["comments_$proc"]
+				];
+			}
 		}
 		
 		header('Content-Type: text/csv');
@@ -562,35 +579,44 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			}
 			fputcsv($out, [$arm_label], ',', '"', '');
 			
-			$row = ['Procedural Costs'];
+			$row = ['Procedure Name', 'CPT Code', 'Unit Cost'];
 			foreach ($visits as $visit_i => $visit) {
-				$row[] = trim("Visit $visit_i: " . $visit['name'], ': ');
+				$row[] = "Visit $visit_i";
 			}
+			$row[] = 'Comments';
 			fputcsv($out, $row, ',', '"', '');
 			
-			foreach ($budget_data['procedures'] as $procedure) {
-				$row = [$procedure['name']];
+			foreach ($procedures as $procedure) {
+				$row = [$procedure['name'], $procedure['cpt'], $procedure['cost']];
 				foreach ($visits as $visit) {
 					$row[] = $visit['procedure_map'][$procedure['name']] ?? 0;
 				}
+				$row[] = $procedure['comment'];
 				fputcsv($out, $row, ',', '"', '');
 			}
-			$row = ['Total $$'];
+			// blank cells keep the visit columns lined up under the procedure table's visit headers
+			$row = ['Total $$', '', ''];
 			foreach ($visits as $visit) {
 				$row[] = self::round2Dec($visit['summary_totals']['procedure_total']);
 			}
 			fputcsv($out, $row, ',', '"', '');
 			
 			fwrite($out, "\n");
-			fputcsv($out, ['Effort Costs (hours)'], ',', '"', '');
+			$row = ['Effort Costs', '', 'Cost per Hour'];
+			foreach ($visits as $visit_i => $visit) {
+				$row[] = "Visit $visit_i";
+			}
+			fputcsv($out, $row, ',', '"', '');
 			foreach ($budget_data['efforts'] as $effort) {
-				$row = [$effort['name'] . ' ($' . $effort['cost'] . '/hr)'];
+				// effort names are field labels like "Cost (PI)", only keep the role in the parentheses
+				$effort_label = preg_match('/\((.+)\)/', $effort['name'], $matches) ? $matches[1] : $effort['name'];
+				$row = [$effort_label, '', $effort['cost']];
 				foreach ($visits as $visit) {
 					$row[] = number_format((float)($visit['effort_map'][$effort['name']] ?? 0), 1);
 				}
 				fputcsv($out, $row, ',', '"', '');
 			}
-			$row = ['Total Effort $$'];
+			$row = ['Total Effort $$', '', ''];
 			foreach ($visits as $visit) {
 				$row[] = self::round2Dec($visit['summary_totals']['effort_total']);
 			}
@@ -604,7 +630,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				'IDC for Visit + Visit Total = Total w/IDC' => 'idc_total'
 			];
 			foreach ($summary_rows as $label => $key) {
-				$row = [$label];
+				$row = [$label, '', ''];
 				foreach ($visits as $visit) {
 					$row[] = self::round2Dec($visit['summary_totals'][$key]);
 				}
@@ -1140,7 +1166,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 					});
 				}
 				// csv and print buttons go with the survey buttons at the end of the page
-				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Download full Schedule of Events (CSV)</button></td></tr>");
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Schedule of Events CSV</button></td></tr>");
 				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
 				$("button.soe_csv, button.print_summary").button();
 			});
@@ -1353,7 +1379,7 @@ HEREDOC;
 			$data_to_save["procedure$i1"] = $procedure['name'];
 			$data_to_save["cost$i1"] = $cost;
 			$data_to_save["cpt$i1"] = $procedure['cpt'];
-			$data_to_save["rtc_comments_$i1"] = $procedure['comment'];
+			$data_to_save["comments_$i1"] = $procedure['comment'];
 			if ($procedure['routine_care'] != "1") {
 				$data_to_save["rtc_$i1"] = '0';
 			} else {
