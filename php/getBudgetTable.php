@@ -62,17 +62,15 @@ if (!empty($rid) and (empty($arms) or empty($procedures))) {
 					<th>Procedural Costs</th>
 					<?php
 						// add visit rows
-						foreach ($arm['visits'] as $visit_i => $visit) {
-							$visit_name = $visit['name'];
+						for ($visit_i = 0; $visit_i < $arm['visit_count']; $visit_i++) {
 							?>
 							<th>
 							<div class="dropdown visit" data-visit="<?= $visit_i+1 ?>">
 								<button type="button" class="btn btn-outline-secondary dropdown-toggle" id="dropdownVisit<?= $visit_i+1 ?>" data-bs-toggle="dropdown" data-bs-popper-config='{"strategy":"fixed"}' aria-haspopup="true" aria-expanded="false">
-									<?= "Visit " . ($visit_i+1) . ": $visit_name" ?>
+									<?= "Visit " . ($visit_i+1) ?>
 								</button>
 								<div class="dropdown-menu" aria-labelledby="dropdownVisit<?= $visit_i+1 ?>">
 									<a class="dropdown-item create_visit" href="#">Create another visit</a>
-									<a class="dropdown-item rename_visit" href="#">Rename this visit</a>
 									<a class="dropdown-item copy_visit" href="#">Copy procedure counts to another visit</a>
 									<a class="dropdown-item clear_visit" href="#">Clear procedure counts for this visit</a>
 									<a class="dropdown-item delete_visit" href="#">Delete this visit</a>
@@ -139,24 +137,6 @@ if (!empty($rid) and (empty($arms) or empty($procedures))) {
 			</div>
 			<div class="modal-footer">
 				<button type="button" class="btn btn-primary overwrite_arms" data-bs-dismiss="modal">Overwrite Arm(s)</button>
-				<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-			</div>
-		</div>
-		
-		<!-- rename visit -->
-		<div id="budget_rename_visit" class="modal-content">
-			<div class="modal-header">
-				<h5 class="modal-title">Rename Visit</h5>
-				<button type="button" class="close" data-bs-dismiss="modal" aria-label="Close">
-					<span aria-hidden="true">&times;</span>
-				</button>
-			</div>
-			<div class="modal-body">
-				<p>Enter a new name for this visit:</p>
-				<input class="w-100" type="text">
-			</div>
-			<div class="modal-footer">
-				<button type="button" class="btn btn-primary rename_visit" data-bs-dismiss="modal">Rename Visit</button>
 				<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
 			</div>
 		</div>

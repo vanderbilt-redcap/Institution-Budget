@@ -1,5 +1,5 @@
 
-Budget.MAX_STATES = 100;
+Budget.MAX_HISTORY = 100;
 Budget.refreshSchedule = function() {
 	// highlight dropdown for active arm
 	$('.arm button').removeClass('active-arm')
@@ -85,15 +85,14 @@ Budget.refreshProceduresBank = function() {
 		}
 	});
 }
-Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs and visit costs
+Budget.refreshProcedureRows = function(arms) {	// also refreshes proc costs and visit costs
 	// to be called when procedures have changed
-	
-	// determine which state/schedule to pull arm/visit/procedure count information from
-	var state = schedule;
-	if (!state && Budget.states && typeof Budget.stateIndex != 'undefined') {
-		state = Budget.states[Budget.stateIndex];
+
+	// rows get rebuilt, so keep the current counts unless saved arms were passed in
+	if (!arms) {
+		arms = Budget.getAllArmData();
 	}
-	
+
 	// iterate over all arms, updating the rows of the arm tables to match new set of procedures
 	var arm_count = $('.arm_table').length;
 	var visit_count;
@@ -106,6 +105,10 @@ Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs 
 		var proc_body = $("<tbody></tbody>");
 		var effort_body = $("<tbody></tbody>");
 		var summary_body = $("<tbody></tbody>");
+		// saved counts are matched to the current rows by name
+		var arm = arms[arm_i - 1];
+		var proc_rows = Budget.rowsByName(arm ? arm.procedures : []);
+		var effort_rows = Budget.rowsByName(arm ? arm.efforts : []);
 		for (var proc_index in Budget.procedures) {
 			var procedure = Budget.procedures[proc_index];
 			var proc_name = procedure.name;
@@ -115,19 +118,11 @@ Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs 
 			var new_row = "<tr><td class='procedure'>" + proc_name + "</td>";
 			
 			// add proc_count cells to new row, preserving old procedure counts if applicable
+			var proc_row = proc_rows[procedure.name];
 			for (var visit_i = 1; visit_i <= visit_count; visit_i++) {
 				var old_count = 0;
-				
-				if (state) {
-					var arm = state.arms[Number(arm_i - 1)];
-					if (arm) {
-						for (var all_visit_procs_index in arm.visits[visit_i].procedure_counts) {
-							var visit_proc = arm.visits[visit_i].procedure_counts[all_visit_procs_index];
-							if (visit_proc.name == procedure.name) {
-								old_count = visit_proc.count;
-							}
-						}
-					}
+				if (proc_row !== undefined) {
+					old_count = arm.procedure_counts[proc_row][visit_i - 1] || 0;
 				}
 				new_row += "<td class='proc_cell' data-visit='" + visit_i + "'>\
 					<button type='button' class='btn btn-outline-primary proc_decrement'>-</button>\
@@ -158,19 +153,11 @@ Budget.refreshProcedureRows = function(schedule) {	// also refreshes proc costs 
 			effort_row = "<tr><td class='effort'><span>" + effort_name + "</span> <div class='cost_label'>($"+effort.cost+"/hr)</div></td>";
 
 			// add proc_count cells to new row, preserving old procedure counts if applicable
+			var effort_row_index = effort_rows[effort.name];
 			for (visit_i = 1; visit_i <= visit_count; visit_i++) {
 				old_count = 0;
-
-				if (state) {
-					var arm = state.arms[Number(arm_i - 1)];
-					if (arm) {
-						for (var all_visit_efforts_index in arm.visits[visit_i].effort_counts) {
-							var visit_effort = arm.visits[visit_i].effort_counts[all_visit_efforts_index];
-							if (visit_effort.name == effort.name) {
-								old_count = visit_effort.count;
-							}
-						}
-					}
+				if (effort_row_index !== undefined) {
+					old_count = arm.effort_counts[effort_row_index][visit_i - 1] || 0;
 				}
 				effort_row += "<td class='effort_cell' data-visit='" + visit_i + "'>\
 					<button type='button' class='btn btn-outline-primary effort_decrement'>-</button>\
@@ -326,11 +313,10 @@ Budget.createArm = function() {
 	var visit_1_th = "<th>\
 	<div class='dropdown visit' data-visit='1'>\
 		<button type='button' class='btn btn-outline-secondary dropdown-toggle' id='dropdownVisit1' data-bs-toggle='dropdown' data-bs-popper-config='{\"strategy\":\"fixed\"}' aria-haspopup='true' aria-expanded='false'>\
-			Visit 1:\
+			Visit 1\
 		</button>\
 		<div class='dropdown-menu' aria-labelledby='dropdownVisit1'>\
 			<a class='dropdown-item create_visit' href='#'>Create another visit</a>\
-			<a class='dropdown-item rename_visit' href='#'>Rename this visit</a>\
 			<a class='dropdown-item copy_visit' href='#'>Copy procedure counts to another visit</a>\
 			<a class='dropdown-item clear_visit' href='#'>Clear procedure counts for this visit</a>\
 			<a class='dropdown-item delete_visit' href='#'>Delete this visit</a>\
@@ -409,11 +395,10 @@ Budget.createVisit = function() {
 	var visit_dd = "<th>\
 	<div class='dropdown visit' data-visit='" + visit_j + "'>\
 		<button type='button' class='btn btn-outline-secondary dropdown-toggle' id='dropdownVisit" + visit_j + "' data-bs-toggle='dropdown' data-bs-popper-config='{\"strategy\":\"fixed\"}' aria-haspopup='true' aria-expanded='false'>\
-			Visit " + visit_j + ":\
+			Visit " + visit_j + "\
 		</button>\
 		<div class='dropdown-menu' aria-labelledby='dropdownVisit" + visit_j + "'>\
 			<a class='dropdown-item create_visit' href='#'>Create another visit</a>\
-			<a class='dropdown-item rename_visit' href='#'>Rename this visit</a>\
 			<a class='dropdown-item copy_visit' href='#'>Copy procedure counts to another visit</a>\
 			<a class='dropdown-item clear_visit' href='#'>Clear procedure counts for this visit</a>\
 			<a class='dropdown-item delete_visit' href='#'>Delete this visit</a>\
@@ -444,48 +429,6 @@ Budget.createVisit = function() {
 
 	arm_table.find('tbody tr:not(:last-child):has(td.effort)').append(visit_proc_cell);
 	arm_table.find('tbody tr:last-child:has(td.visit_effort_total)').append(visit_total_cell);
-	
-	// add procedure_counts for new visit to this arm in schedule (if they don't already exist)
-	var state = Budget.states[Budget.stateIndex];
-	if (state) {
-		var arm = state.arms[Budget.active_arm_index - 1];
-		if (arm) {
-			
-			// add 0 counts for all procedures
-			var zero_proc_counts = [];
-			Budget.procedures.forEach(function(procedure, proc_i) {
-				zero_proc_counts.push({
-					name: procedure.name,
-					count: 0,
-					cost: procedure.cost
-				});
-			});
-			var zero_effort_counts= [];
-			Budget.efforts.forEach(function(effort, effort_i) {
-				zero_effort_counts.push({
-					name: effort.name,
-					count: 0,
-					cost: effort.cost
-				});
-			});
-			
-			if (!arm.visits[visit_j] || !arm.visits[visit_j].procedure_counts || !arm.visits[visit_j].effort_counts) {
-				arm.visits[visit_j] = {
-					name: "",
-					procedure_counts: zero_proc_counts,
-					effort_counts: zero_effort_counts,
-					proc_total: 0,
-					effort_total: 0
-				}
-			}
-
-		}
-	}
-}
-Budget.renameVisit = function(visit_index) {
-	$('.modal-content').hide()
-	$('#budget_rename_visit').show()
-	$("#budget_modal").modal('show');
 }
 Budget.copyVisit = function(visit_index) {
 	Budget.copy_source_visit_index = visit_index;
@@ -500,7 +443,6 @@ Budget.copyVisit = function(visit_index) {
 		if (visit_i == visit_index) {
 			visit_select_button = "<button type='button' class='btn btn-outline-secondary visit_select' disabled data-visit-index='" + visit_i + "'>" + visit_name + "</button>"
 		}
-		visit_name = visit_name.substring(visit_name.search(':') + 1).trim();
 		$("#select_visits").append(visit_select_button);
 	}
 	
@@ -525,14 +467,6 @@ Budget.deleteVisit = function(visit_index) {
 	Budget.arm_table = arm_table;
 	if (arm_table.find('th').length > 2) {
 		arm_table.find('th:nth-child(' + (visit_index + 1) + '), td:nth-child(' + (visit_index + 1) + ')').remove()
-	}
-	
-	var state = Budget.states[Budget.stateIndex];
-	if (state) {
-		var arm = state.arms[Budget.active_arm_index - 1];
-		if (arm) {
-			arm.visits.splice(visit_index, 1);
-		}
 	}
 }
 
@@ -623,22 +557,22 @@ Budget.registerEvents = function() {
 	$('body').on('click', 'a.show_arm', function(event) {
 		var arm_index = $(event.target).closest('div.arm').attr('data-arm');
 		Budget.showArm(arm_index);
-		Budget.refreshSchedule();
-		Budget.pushState();
+		// only the highlight changes, so skip rebuilding the tables
+		$('.arm button').removeClass('active-arm');
+		$('.arm[data-arm="' + arm_index + '"] button').addClass('active-arm');
 	});
 	$('body').on('click', 'a.copy_arm', function(event) {
 		var arm_index = $(event.target).closest('div.arm').attr('data-arm');
 		Budget.copyArm(arm_index);
 	});
 	$('body').on('click', 'a.create_arm', function(event) {
-		var new_arm_index = Budget.createArm();
-		var this_arm_table = $('.arm_table[data-arm="' + new_arm_index + '"]');
-		
-		Budget.refreshProceduresBank();
-		Budget.refreshProcedureRows();
-		Budget.showArm(new_arm_index);
-		Budget.refreshSchedule();
-		Budget.pushState();
+		Budget.recordStructure(function() {
+			var new_arm_index = Budget.createArm();
+			Budget.refreshProceduresBank();
+			Budget.refreshProcedureRows();
+			Budget.showArm(new_arm_index);
+			Budget.refreshSchedule();
+		});
 	});
 	$('body').on('click', '.arm .rename_arm', function(event) {
 		var arm_index = $(event.target).closest('div.arm').attr('data-arm');
@@ -647,8 +581,9 @@ Budget.registerEvents = function() {
 	});
 	$('body').on('click', 'a.clear_arm', function(event) {
 		var arm_index = $(event.target).closest('div.arm').attr('data-arm');
-		Budget.clearArm(arm_index);
-		Budget.pushState();
+		Budget.recordCellChanges(arm_index, function() {
+			Budget.clearArm(arm_index);
+		});
 	});
 	$('body').on('click', 'a.delete_arm', function(event) {
 		// hide other modal content, show copy_visit section
@@ -659,10 +594,11 @@ Budget.registerEvents = function() {
 		
 		var arm_index = $(event.target).closest('div.arm').attr('data-arm');
 		Budget.confirmDelete = function() {
-			Budget.deleteArm(arm_index);
-			Budget.showArm(Math.max(1, arm_index - 1));
-			Budget.refreshSchedule();
-			Budget.pushState();
+			Budget.recordStructure(function() {
+				Budget.deleteArm(arm_index);
+				Budget.showArm(Math.max(1, arm_index - 1));
+				Budget.refreshSchedule();
+			});
 		}
 	});
 	$('body').on('click', '.modal .rename_arm', function(event) {
@@ -671,9 +607,10 @@ Budget.registerEvents = function() {
 		$("#budget_rename_arm input").val("");
 		
 		// update target arm and clear target_arm
-		$('.arm[data-arm="' + Budget.target_arm + '"] button').text("Arm " + Budget.target_arm + ": " + new_arm_name);
+		Budget.recordStructure(function() {
+			$('.arm[data-arm="' + Budget.target_arm + '"] button').text("Arm " + Budget.target_arm + ": " + new_arm_name);
+		});
 		Budget.target_arm = null;
-		Budget.pushState();
 	});
 	$('body').on('click', '.modal .arm_select', function(event) {
 		var btn = $(event.target);
@@ -696,41 +633,36 @@ Budget.registerEvents = function() {
 	$('body').on('click', '.modal .overwrite_arms', function(event) {
 		var visible_table_index = $('.arm_table:visible').attr('data-arm');
 		var src_arm_table_clone = $(".arm_table[data-arm='" + Budget.copy_source_arm_index + "']").clone();
-		$("#select_arms button").each(function(i, btn) {
-			if ($(btn).hasClass('btn-primary')) {
-				var dest_arm_index = $(btn).attr('data-arm-index');
-				src_arm_table_clone.attr('data-arm', dest_arm_index);
-				$(".arm_table[data-arm='" + dest_arm_index + "']").replaceWith(src_arm_table_clone.prop('outerHTML'));
-			}
+		Budget.recordStructure(function() {
+			$("#select_arms button").each(function(i, btn) {
+				if ($(btn).hasClass('btn-primary')) {
+					var dest_arm_index = $(btn).attr('data-arm-index');
+					src_arm_table_clone.attr('data-arm', dest_arm_index);
+					$(".arm_table[data-arm='" + dest_arm_index + "']").replaceWith(src_arm_table_clone.prop('outerHTML'));
+				}
+			});
 		});
 		Budget.copy_source_arm_index = null;
-		Budget.pushState();
 		Budget.showArm(visible_table_index);
 	});
 	
 	// register visit dropdown buttons
 	$('body').on('click', 'a.create_visit', function(event) {
-		// we actually push state because we're about to make changes to the 'current' state by calling createVisit
-		// so pushing early preserves state that we want to preserve
-		Budget.pushState();
-		Budget.createVisit();
-		Budget.refreshProcedureRows();
+		Budget.recordStructure(function() {
+			Budget.createVisit();
+			Budget.refreshProcedureRows();
+		});
 	});
 	$('body').on('click', 'a.copy_visit', function(event) {
 		var visit_index = Number($(event.target).closest('.visit').attr('data-visit'));
 		// open modal
 		Budget.copyVisit(visit_index);
 	});
-	$('body').on('click', 'a.rename_visit', function(event) {
-		var visit_index = Number($(event.target).closest('.visit').attr('data-visit'));
-		Budget.target_visit = visit_index;
-		// open modal
-		Budget.renameVisit(visit_index);
-	});
 	$('body').on('click', 'a.clear_visit', function(event) {
 		var visit_index = Number($(event.target).closest('.visit').attr('data-visit'));
-		Budget.clearVisit(visit_index);
-		Budget.pushState();
+		Budget.recordCellChanges(Budget.active_arm_index, function() {
+			Budget.clearVisit(visit_index);
+		});
 	});
 	$('body').on('click', 'a.delete_visit', function(event) {
 		// hide other modal content, show copy_visit section
@@ -741,22 +673,11 @@ Budget.registerEvents = function() {
 		
 		var visit_index = Number($(event.target).closest('.visit').attr('data-visit'));
 		Budget.confirmDelete = function() {
-			Budget.deleteVisit(visit_index);
-			Budget.refreshSchedule();
-			Budget.pushState();
+			Budget.recordStructure(function() {
+				Budget.deleteVisit(visit_index);
+				Budget.refreshSchedule();
+			});
 		}
-	});
-	$('body').on('click', '.modal .rename_visit', function(event) {
-		// get new name, clear input element
-		var new_visit_name = $("#tinbudget_rename_visit input").val();
-		var new_visit_text = "Visit " + Budget.target_visit + ": " + new_visit_name;
-		$("#tinbudget_rename_visit input").val("");
-		
-		// update target visit and clear target_visit
-		var active_arm_table = $(".arm_table[data-arm='" + Budget.active_arm_index + "']");
-		active_arm_table.find('.visit[data-visit="' + Budget.target_visit + '"] button').text(new_visit_text);
-		Budget.target_visit = null;
-		Budget.pushState();
 	});
 	$('body').on('click', '.modal .visit_select', function(event) {
 		var btn = $(event.target);
@@ -778,20 +699,26 @@ Budget.registerEvents = function() {
 		}
 		
 		// copy counts
-		var active_arm_table = $(".arm_table[data-arm='" + Budget.active_arm_index + "']");
-		active_arm_table.find('tbody tr:not(:last-child)').each(function(i, tr) {
+		var arm_index = Budget.active_arm_index;
+		var active_arm_table = $(".arm_table[data-arm='" + arm_index + "']");
+		Budget.recordCellChanges(arm_index, function() {
+			active_arm_table.find('tbody tr:not(:last-child)').each(function(i, tr) {
+				for (var dest_index in Budget.copy_destination_visits) {
+					var dest_span = $(tr).find('.proc_cell[data-visit="' + dest_index + '"] span');
+					var src_span = $(tr).find('.proc_cell[data-visit="' + Budget.copy_source_visit_index + '"] span');
+					dest_span.text(src_span.text().trim());
+				}
+			});
+			// only the destination visits' totals change
 			for (var dest_index in Budget.copy_destination_visits) {
-				var dest_span = $(tr).find('.proc_cell[data-visit="' + dest_index + '"] span');
-				var src_span = $(tr).find('.proc_cell[data-visit="' + Budget.copy_source_visit_index + '"] span');
-				dest_span.text(src_span.text().trim());
+				Budget.updateProcTotalCost(arm_index, dest_index);
+				Budget.updateSummaryCosts(arm_index, dest_index);
 			}
 		});
-		
+
 		// clean up
 		Budget.copy_destination_visits = null;
 		Budget.copy_source_visit_index = null;
-		Budget.updateAllVisitCosts();
-		Budget.pushState();
 	});
 	
 	// $('body').on('click', 'button#budget_edit_procedures', function(event) {
@@ -838,9 +765,10 @@ Budget.registerEvents = function() {
 				comment: proc_comment
 			});
 		});
-		
+
 		Budget.refreshSchedule();
-		Budget.pushState();
+		// this editor's button is commented out, so it only marks the change (no undo step)
+		Budget.markChanged({type: 'arms'});
 	});
 	$('body').on('click', '.modal .cancel_proc_changes', function(event) {
 		Budget.refreshProceduresBank();
@@ -878,9 +806,10 @@ Budget.registerEvents = function() {
 				}
 			})
 		});
-		
+
 		Budget.refreshSchedule();
-		Budget.pushState();
+		// this editor's button is commented out, so it only marks the change (no undo step)
+		Budget.markChanged({type: 'arms'});
 	});
 	$('body').on('click', '.modal .cancel_proc_comment_changes', function(event) {
 		Budget.refreshProceduresBank();
@@ -905,6 +834,9 @@ Budget.registerEvents = function() {
 		// update span counter
 		var current_count = Number(count_span.text());
 		var new_count = Math.max(current_count + to_add, 0);
+		if (new_count == current_count) {
+			return;
+		}
 		count_span.text(new_count);
 
 		// update sum
@@ -912,7 +844,10 @@ Budget.registerEvents = function() {
 		var visit_index = proc_cell.attr('data-visit');
 		Budget.updateProcTotalCost(arm_index, visit_index);
 		Budget.updateSummaryCosts(arm_index, visit_index);
-		Budget.pushState();
+		Budget.addHistory({type: 'cells', changes: [{
+			arm: Number(arm_index), kind: 'proc', row: proc_cell.closest('tr').index(), visit: Number(visit_index),
+			before: current_count, after: new_count
+		}]});
 	});
 
 	$('body').on('click', '.effort_cell button', function(event) {
@@ -923,15 +858,21 @@ Budget.registerEvents = function() {
 
 		// update span counter
 		var current_count = Number(count_span.text());
-		var new_count = Math.max(current_count + to_add, 0).toFixed(1);
-		count_span.text(new_count);
+		var new_count = Math.max(current_count + to_add, 0);
+		if (new_count == current_count) {
+			return;
+		}
+		count_span.text(new_count.toFixed(1));
 
 		// update sum
 		var arm_index = btn.closest('.arm_table').attr('data-arm');
 		var visit_index = effort_cell.attr('data-visit');
 		Budget.updateEffortTotalCost(arm_index, visit_index);
 		Budget.updateSummaryCosts(arm_index, visit_index);
-		Budget.pushState();
+		Budget.addHistory({type: 'cells', changes: [{
+			arm: Number(arm_index), kind: 'effort', row: effort_cell.closest('tr').index(), visit: Number(visit_index),
+			before: current_count, after: new_count
+		}]});
 	});
 	
 	// hide/show buttons automatically
@@ -1002,214 +943,249 @@ $(document).ready(function() {
 
 	// initialization
 	Budget.registerEvents();
-	Budget.states = [];
-	Budget.stateIndex = 0;
-	if (BudgetSurvey.soe_data && Object.keys(BudgetSurvey.soe_data).length !== 0) {
-		//reset added_on_the_fly flags
-		// BudgetSurvey.soe_data.procedures.forEach(function(procedure, index) {
-		// 	BudgetSurvey.soe_data.procedures[index].added_on_the_fly = false;
-		// });
-		Budget.loadState(BudgetSurvey.soe_data);
+	Budget.history = [];
+	Budget.historyIndex = 0;
+	Budget.dirtyArms = {};
+	var saved_arms = BudgetSurvey.soe_arms || [];
+	if (saved_arms.length > 0) {
+		Budget.loadArms(saved_arms);
 		var arm_index = getUrlParameter('arm') ?? 1;
 		Budget.showArm(arm_index);
+		// data from the old field moves to the log on the first save
+		Budget.allArmsDirty = saved_arms[0].legacy === true;
 	} else {
 		Budget.refreshSchedule();
 		Budget.showArm(1);
+		// nothing saved yet, so the first save stores every arm
+		Budget.allArmsDirty = true;
 	}
-	Budget.pushState();
+	Budget.refreshStateButtons();
+	Budget.wrapSubmit();
 
-	// changes from here on count as unsaved (see BudgetSurvey.updateScheduleField)
+	// changes from here on count as unsaved (see BudgetSurvey.markChanged)
 	Budget.initialized = true;
 });
 
 // saving/loading
-Budget.getState = function() {
-	var schedule = {
-		active_arm_index: Number(Budget.active_arm_index),
-		arms: [],
-		procedures: Budget.procedures,
-		efforts: Budget.efforts
+// one object per arm, matching InstituteBudget::getSoeArms: name, visit_count, procedures and
+// efforts (row names), procedure_counts and effort_counts ([row][visit]), totals ([visit])
+Budget.getArmData = function(arm_i) {
+	var arm_table = $('.arm_table[data-arm="' + arm_i + '"]');
+	var arm_name = $(".arm[data-arm=" + arm_i + "] button.dropdown-toggle").text();
+	var arm = {
+		name: arm_name.substring(arm_name.search(':') + 1).trim(),
+		visit_count: arm_table.find('.visit').length,
+		procedures: Budget.procedures.map(function(procedure) {return procedure.name;}),
+		efforts: Budget.efforts.map(function(effort) {return effort.name;}),
+		totals: []
 	};
+	// rows are built in Budget.procedures and Budget.efforts order
+	var sections = arm_table.find('.soe_rows table');
+	arm.procedure_counts = Budget.readCountRows(sections[0], arm.procedures.length, arm.visit_count);
+	arm.effort_counts = Budget.readCountRows(sections[1], arm.efforts.length, arm.visit_count);
+
+	var total_cells = ['visit_total', 'visit_effort_total', 'visit_summary_total', 'visit_idc_percent', 'visit_idc_total'].map(function(cell_class) {
+		return arm_table[0] ? arm_table[0].getElementsByClassName(cell_class) : [];
+	});
+	for (var v = 0; v < arm.visit_count; v++) {
+		arm.totals.push(total_cells.map(function(cells) {
+			return cells[v] ? Number(cells[v].getAttribute('data-value')) || 0 : 0;
+		}));
+	}
+	return arm;
+}
+
+// counts as [row][visit], reading the DOM directly since a large arm has thousands of cells
+Budget.readCountRows = function(table, row_count, visit_count) {
+	var rows = table ? table.tBodies[0].rows : [];
+	var counts = [];
+	for (var r = 0; r < row_count; r++) {
+		var row_counts = [];
+		for (var v = 1; v <= visit_count; v++) {
+			var cell = rows[r] ? rows[r].cells[v] : null;
+			var span = cell ? cell.querySelector('span') : null;
+			row_counts.push(span ? Number(span.textContent) : 0);
+		}
+		counts.push(row_counts);
+	}
+	return counts;
+}
+
+Budget.getAllArmData = function() {
+	var arms = [];
 	var arm_count = $('.arm_table').length;
 	for (var arm_i = 1; arm_i <= arm_count; arm_i++) {
-		// make arm object
-		var arm_name = $(".arm[data-arm=" + arm_i + "] button.dropdown-toggle").text();
-		arm_name = arm_name.substring(arm_name.search(':')+1).trim();
-		var arm = {
-			name: arm_name,
-			visits: []
-		};
-		
-		var visit_count = $('.arm_table[data-arm="' + arm_i + '"] .visit').length;
-		for (var visit_i = 1; visit_i <= visit_count; visit_i++) {
-			var visit_dropdown = $(".arm_table[data-arm=" + arm_i + "] .visit:eq(" + (visit_i - 1) + ")");
-			var visit_name = visit_dropdown.find('button').text();
-			let visit_num = visit_dropdown.attr('data-visit');
-			visit_name = visit_name.substring(visit_name.search(':') + 1).trim();
-			
-			// collect procedure counts for this visit
-			var procedure_counts = [];
-			var procedures_added = [];
-			var visit_sum = 0;
-			$('.arm_table[data-arm="' + arm_i + '"] .proc_cell[data-visit="' + visit_num + '"]').each(function(i, td) {
-				var proc_name = $(".procedure:eq(" + Number(i) + ")").text().trim();
-				var proc_count = Number($(td).find('span').text());
-				var proc_cost = $(td).find('span').attr('data-cost');
-				procedure_counts.push({
-					name: proc_name,
-					count: proc_count,
-					cost: proc_cost
-				});
-				procedures_added.push(proc_name);
-				visit_sum += proc_count * proc_cost;
-			});
-			
-			// add 0 counts for any procedures that are still missing
-			Budget.procedures.forEach(function(procedure, proc_i) {
-				if (!procedures_added.includes(procedure.name)) {
-					procedure_counts.push({
-						name: procedure.name,
-						count: 0,
-						cost: procedure.cost
-					});
-				}
-			});
+		arms.push(Budget.getArmData(arm_i));
+	}
+	return arms;
+}
 
-			// collect effort counts for this visit
-			var effort_counts = [];
-			var efforts_added = [];
-			$('.arm_table[data-arm="' + arm_i + '"] .effort_cell[data-visit="' + visit_num + '"]').each(function(i, td) {
-				var effort_name = $(".effort:eq(" + Number(i) + ") span").text().trim();
-				var effort_count = Number($(td).find('span').text());
-				var effort_cost = $(td).find('span').attr('data-cost');
-				effort_counts.push({
-					name: effort_name,
-					count: effort_count,
-					cost: effort_cost
-				});
-				efforts_added.push(effort_name);
-				visit_sum += effort_count * effort_cost;
-			});
-
-			// add 0 counts for any efforts that are still missing
-			Budget.efforts.forEach(function(effort, effort_i) {
-				if (!efforts_added.includes(effort.name)) {
-					effort_counts.push({
-						name: effort.name,
-						count: 0,
-						cost: effort.cost
-					});
-				}
-			});
-
-			// collect summary counts for this visit
-			let total = $(".arm_table[data-arm='" + arm_i + "'] .visit_summary_total[data-visit='" + visit_num + "']").attr('data-value');
-            let procTotal = Number($(".arm_table[data-arm='" + arm_i + "'] .visit_total[data-visit='" + visit_num + "']").attr('data-value'));
-            let effortTotal = Number($(".arm_table[data-arm='" + arm_i + "'] .visit_effort_total[data-visit='" + visit_num + "']").attr('data-value'));
-			let idc_percent = $(".arm_table[data-arm='" + arm_i + "'] .visit_idc_percent[data-visit='" + visit_num + "']").attr('data-value');
-			let idc_total = $(".arm_table[data-arm='" + arm_i + "'] .visit_idc_total[data-visit='" + visit_num + "']").attr('data-value');
-
-			let summary_totals = {
-				total: total,
-                procedure_total: procTotal,
-                effort_total: effortTotal,
-				idc_percent: idc_percent,
-				idc_total: idc_total
-			};
-			// efforts_added.push(effort_name);
-
-
-			// add visit obj to arm.visits
-			arm.visits[visit_i] = {
-				name: visit_name,
-				procedure_counts: procedure_counts,
-				effort_counts: effort_counts,
-				summary_totals: summary_totals,
-				total: visit_sum
-			}
+// row index by name, first row wins if a name repeats
+Budget.rowsByName = function(names) {
+	// no prototype, so names like "constructor" don't match built-in properties
+	var rows = Object.create(null);
+	names.forEach(function(name, row) {
+		if (rows[name] === undefined) {
+			rows[name] = row;
 		}
-		// add arm obj to schedule.arms
-		schedule.arms.push(arm);
-	}
-	return schedule
+	});
+	return rows;
 }
 
-Budget.pushState = function() {
-	// prune invalid future states
-	Budget.states = Budget.states.slice(0, Budget.stateIndex + 1);
-	// push new state on top
-	Budget.states.push(Budget.getState());
-	if (Budget.states.length >= Budget.MAX_STATES) {
-		Budget.states.shift(); //Pop first state off array
-	}
-	Budget.stateIndex = Budget.states.length - 1;
-	// enforce size
-	Budget.states = Budget.states.slice(-Budget.MAX_STATES);
-	
-	Budget.refreshStateButtons()
-	
-	if (BudgetSurvey) {
-		BudgetSurvey.updateScheduleField(JSON.stringify(Budget.states[Budget.stateIndex]));
-	}
-}
-
-Budget.loadState = function(schedule) {
+Budget.loadArms = function(arms) {
 	$('#arm_dropdowns').empty();
 	$('#arm_tables').empty();
-	Budget.procedures = schedule.procedures;
-	for (var arm_i in schedule.arms) {
-		var arm = schedule.arms[arm_i];
+	arms.forEach(function(arm, arm_i) {
 		Budget.createArm();
-		
+
 		// set arm name
-		var arm_label_index = Number(arm_i) + 1;
+		var arm_label_index = arm_i + 1;
 		Budget.active_arm_index = arm_label_index;
-		var arm_button = $("[data-arm='" + Number(arm_label_index) + "'] button");
+		var arm_button = $("[data-arm='" + arm_label_index + "'] button");
 		arm_button.text("Arm " + arm_label_index + ": " + arm.name);
 		var this_arm_table = $('.arm_table[data-arm="' + arm_label_index + '"]');
-		
-		// add visits
+
+		// add visits, the counts are filled in by refreshProcedureRows
 		this_arm_table.find('th:last-child, td:last-child').remove()
-		arm.visits.forEach(function(visit, visit_i) {
-			if (!visit) {
-				return;
-			}
-			
-			// make, rename, set counts
+		for (var visit_i = 0; visit_i < arm.visit_count; visit_i++) {
 			Budget.createVisit();
-			this_arm_table.find('.visit').last().find('button').text("Visit " + visit_i + ": " + visit.name);
-			visit.procedure_counts.forEach(function(count_obj, count_i) {
-				this_arm_table.find('tbody tr:eq(' + count_i + ') td:last-child span.proc_count').text(count_obj.count);
-			});
-			visit.effort_counts.forEach(function(count_obj, count_i) {
-				this_arm_table.find('tbody tr:eq(' + count_i + ') td:last-child span.effort_count').text(count_obj.count);
+		}
+	});
+	Budget.refreshProceduresBank();
+	Budget.refreshProcedureRows(arms);
+	Budget.refreshStateButtons();
+}
+
+// REDCap submits the form natively (no submit event), so wrap its submit function
+// to add the changed arms right before the form is sent
+Budget.wrapSubmit = function() {
+	var submitForm = window.formSubmitDataEntry;
+	if (typeof submitForm !== 'function') {
+		return;
+	}
+	window.formSubmitDataEntry = function() {
+		Budget.writeChangedArms();
+		return submitForm.apply(this, arguments);
+	};
+}
+
+// post names contain a dash so REDCap doesn't treat them as fields (see redcap_save_record)
+Budget.writeChangedArms = function() {
+	$('#form input.soe_arm_data').remove();
+	var arm_count = $('.arm_table').length;
+	var inputs = [];
+	for (var arm_i = 1; arm_i <= arm_count; arm_i++) {
+		if (Budget.allArmsDirty || Budget.dirtyArms[arm_i]) {
+			inputs.push($("<input type='hidden' class='soe_arm_data'>").attr('name', 'soe-arm-' + arm_i).val(JSON.stringify(Budget.getArmData(arm_i))));
+		}
+	}
+	if (inputs.length == 0) {
+		return;
+	}
+	inputs.push($("<input type='hidden' class='soe_arm_data' name='soe-arm-count'>").val(arm_count));
+	$('#form').append(inputs);
+}
+
+// undo/redo history holds only what changed: count changes as {arm, kind, row, visit, before, after},
+// or for changes to arms and visits, every arm before and after
+Budget.addHistory = function(entry) {
+	Budget.history = Budget.history.slice(0, Budget.historyIndex);
+	Budget.history.push(entry);
+	if (Budget.history.length > Budget.MAX_HISTORY) {
+		Budget.history.shift();
+	}
+	Budget.historyIndex = Budget.history.length;
+	Budget.refreshStateButtons();
+	Budget.markChanged(entry);
+}
+
+Budget.markChanged = function(entry) {
+	if (entry.type == 'cells') {
+		entry.changes.forEach(function(change) {
+			Budget.dirtyArms[change.arm] = true;
+		});
+	} else {
+		Budget.allArmsDirty = true;
+	}
+	BudgetSurvey.markChanged();
+}
+
+// for clear and copy actions: record the counts that change_fn changes in one arm
+Budget.recordCellChanges = function(arm_index, change_fn) {
+	arm_index = Number(arm_index);
+	var before = Budget.getArmData(arm_index);
+	change_fn();
+	var after = Budget.getArmData(arm_index);
+	var changes = [];
+	[['proc', 'procedure_counts'], ['effort', 'effort_counts']].forEach(function(kind_key) {
+		var key = kind_key[1];
+		before[key].forEach(function(row_counts, row) {
+			row_counts.forEach(function(count, v) {
+				if (count != after[key][row][v]) {
+					changes.push({arm: arm_index, kind: kind_key[0], row: row, visit: v + 1, before: count, after: after[key][row][v]});
+				}
 			});
 		});
+	});
+	if (changes.length > 0) {
+		Budget.addHistory({type: 'cells', changes: changes});
 	}
-	Budget.refreshProceduresBank();
-	Budget.refreshProcedureRows(schedule);
-	
-	Budget.showArm(schedule.active_arm_index);
-	
-	Budget.refreshStateButtons()
-	
-	if (BudgetSurvey) {
-		BudgetSurvey.updateScheduleField(JSON.stringify(schedule));
+}
+
+// for actions that add, remove, rename or copy arms and visits
+Budget.recordStructure = function(change_fn) {
+	var before = Budget.getAllArmData();
+	change_fn();
+	Budget.addHistory({type: 'arms', before: before, after: Budget.getAllArmData()});
+}
+
+Budget.countSpan = function(change) {
+	var table = $('.arm_table[data-arm="' + change.arm + '"] .soe_rows table').get(change.kind == 'proc' ? 0 : 1);
+	return $(table.tBodies[0].rows[change.row].cells[change.visit]).find('span');
+}
+
+// set counts, then update only the totals of the visits they're in
+Budget.applyCells = function(changes, forward) {
+	var visits = {};
+	changes.forEach(function(change) {
+		var value = forward ? change.after : change.before;
+		Budget.countSpan(change).text(change.kind == 'proc' ? value : Number(value).toFixed(1));
+		visits[change.arm + ':' + change.visit] = change;
+	});
+	for (var key in visits) {
+		var change = visits[key];
+		Budget.updateProcTotalCost(change.arm, change.visit);
+		Budget.updateEffortTotalCost(change.arm, change.visit);
+		Budget.updateSummaryCosts(change.arm, change.visit);
 	}
+}
+
+Budget.applyHistory = function(entry, forward) {
+	if (entry.type == 'cells') {
+		Budget.applyCells(forward ? entry.changes : entry.changes.slice().reverse(), forward);
+		// show the arm that changed
+		Budget.showArm(entry.changes[0].arm);
+	} else {
+		var active_arm = Budget.active_arm_index;
+		var arms = forward ? entry.after : entry.before;
+		Budget.loadArms(arms);
+		Budget.showArm(Math.min(active_arm, arms.length));
+	}
+	Budget.refreshStateButtons();
+	Budget.markChanged(entry);
 }
 
 Budget.undo = function() {
-	if (Budget.stateIndex > 0) {
-		Budget.stateIndex--;
-		Budget.loadState(Budget.states[Budget.stateIndex]);
+	if (Budget.historyIndex > 0) {
+		Budget.historyIndex--;
+		Budget.applyHistory(Budget.history[Budget.historyIndex], false);
 	}
 }
 
 Budget.redo = function() {
-	var lastIndex = Budget.states.length - 1;
-	if (Budget.stateIndex < lastIndex) {
-		Budget.stateIndex++;
-		Budget.loadState(Budget.states[Budget.stateIndex]);
+	if (Budget.historyIndex < Budget.history.length) {
+		Budget.applyHistory(Budget.history[Budget.historyIndex], true);
+		Budget.historyIndex++;
 	}
 }
 
@@ -1217,12 +1193,12 @@ Budget.refreshStateButtons = function() {
 	// disable/enable undo/redo buttons based on state stack
 	var undo = $("#budget_undo");
 	var redo = $("#budget_redo");
-	if ((Budget.states.length - 1) > Budget.stateIndex) {	// is there a state to go forward to?
+	if (Budget.historyIndex < Budget.history.length) {	// is there a change to redo?
 		redo.removeAttr('disabled');
 	} else {
 		redo.attr('disabled', 'disabled');
 	}
-	if (Budget.stateIndex > 0) {	// is there a state to go back to?
+	if (Budget.historyIndex > 0) {	// is there a change to undo?
 		undo.removeAttr('disabled');
 	} else {
 		undo.attr('disabled', 'disabled');
