@@ -90,7 +90,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				$fields[] = "cost$proc";
 				$fields[] = "cpt$proc";
 				$fields[] = "rtc_$proc";
-				$fields[] = "rtc_comments_$proc";
+				$fields[] = "comments_$proc";
 			}
 			$this->scheduleDataFields = $fields;
 		}
@@ -137,7 +137,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 					"cost" => $data["cost$proc_i"],
 					"cpt" => $data["cpt$proc_i"],
 					"routine_care_procedure_form" => $data["rtc_$proc_i"],
-					"comment" => $data["rtc_comments_$proc_i"]
+					"comment" => $data["comments_$proc_i"]
 				];
 			}
 		}
@@ -727,8 +727,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		}
 		$idc_rate = $this->getIdcRate($record);
 
-		// effort rates for the row labels
+		// procedure info and effort rates come from the instruments, so procedures added after the SoE was saved still show up
 		$_GET['rid'] = $record;
+		$procedures = $this->getProcedures();
 		$effort_costs = array_column($this->getEffortCosts(), 'cost', 'name');
 
 		header('Content-Type: text/csv');
@@ -745,33 +746,42 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			}
 			fputcsv($out, [$arm_label], ',', '"', '');
 			
-			$row = ['Procedural Costs'];
+			$visit_headers = [];
 			for ($visit_num = 1; $visit_num <= $arm['visit_count']; $visit_num++) {
-				$row[] = "Visit $visit_num";
+				$visit_headers[] = "Visit $visit_num";
 			}
+			$row = array_merge(['Procedure Name', 'CPT Code', 'Unit Cost'], $visit_headers, ['Comments']);
 			fputcsv($out, $row, ',', '"', '');
 
-			foreach ($arm['procedures'] as $proc_row => $proc_name) {
-				$row = array_merge([$proc_name], $arm['procedure_counts'][$proc_row]);
+			// SoE rows are matched to the instrument by name
+			$proc_rows = array_flip($arm['procedures']);
+			foreach ($procedures as $procedure) {
+				$proc_row = $proc_rows[$procedure['name']] ?? null;
+				$counts = $proc_row === null ? array_fill(0, $arm['visit_count'], 0) : $arm['procedure_counts'][$proc_row];
+				$row = array_merge([$procedure['name'], $procedure['cpt'], $procedure['cost']], $counts, [$procedure['comment']]);
 				fputcsv($out, $row, ',', '"', '');
 			}
 			$total_index = array_flip(self::SOE_TOTAL_KEYS);
-			$row = ['Total $$'];
+			// blank cells keep the visit columns lined up under the procedure table's visit headers
+			$row = ['Total $$', '', ''];
 			foreach ($arm['totals'] as $totals) {
 				$row[] = self::round2Dec($totals[$total_index['procedure_total']]);
 			}
 			fputcsv($out, $row, ',', '"', '');
 
 			fwrite($out, "\n");
-			fputcsv($out, ['Effort Costs (hours)'], ',', '"', '');
+			$row = array_merge(['Effort Costs', '', 'Cost per Hour'], $visit_headers);
+			fputcsv($out, $row, ',', '"', '');
 			foreach ($arm['efforts'] as $effort_row => $effort_name) {
-				$row = [$effort_name . ' ($' . ($effort_costs[$effort_name] ?? 0) . '/hr)'];
+				// effort names are field labels like "Cost (PI)", only keep the role in the parentheses
+				$effort_label = preg_match('/\((.+)\)/', $effort_name, $matches) ? $matches[1] : $effort_name;
+				$row = [$effort_label, '', $effort_costs[$effort_name] ?? 0];
 				foreach ($arm['effort_counts'][$effort_row] as $count) {
 					$row[] = number_format((float)$count, 1);
 				}
 				fputcsv($out, $row, ',', '"', '');
 			}
-			$row = ['Total Effort $$'];
+			$row = ['Total Effort $$', '', ''];
 			foreach ($arm['totals'] as $totals) {
 				$row[] = self::round2Dec($totals[$total_index['effort_total']]);
 			}
@@ -785,7 +795,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				'IDC for Visit + Visit Total = Total w/IDC' => 'idc_total'
 			];
 			foreach ($summary_rows as $label => $key) {
-				$row = [$label];
+				$row = [$label, '', ''];
 				foreach ($arm['totals'] as $totals) {
 					$row[] = self::round2Dec($totals[$total_index[$key]]);
 				}
@@ -1302,7 +1312,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 					});
 				}
 				// csv and print buttons go with the survey buttons at the end of the page
-				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Download full Schedule of Events (CSV)</button></td></tr>");
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Schedule of Events CSV</button></td></tr>");
 				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
 				$("button.soe_csv, button.print_summary").button();
 			});
