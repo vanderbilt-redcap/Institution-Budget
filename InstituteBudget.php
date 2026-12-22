@@ -299,9 +299,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
             ];
         }
         //Catch any leftover effort admin fees
-        if (!empty($effortAdminsToInclude) && count($effortAdminsToInclude) == 1) {
-            $effortNum = array_key_first($effortAdminsToInclude);
-            $effortAdmin = $effortAdminsToInclude[$effortNum];
+        foreach ($effortAdminsToInclude as $effortNum => $effortAdmin) {
             $fixedCosts['eaf_'.$effortNum] = [
                 'label' => $this->getFieldLabel($effortAdmin['field']),
                 'detail' => $data[$effortAdmin['field']]
@@ -464,75 +462,62 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 	}
 	
 	public function showStaticScheduleArms($budget_data, $arms_and_visits_survey_link) {
-        ?>
-        <div>
-            <table class="cc_rev_table blue_table_headers">
-                <thead>
-                    <tr>
-                        <th>ARM</th>
-                        <th>VISIT</th>
-                        <th>TOTAL ($)</th>
-                        <th>IDC ($)</th>
-                        <th>TOTAL w/IDC ($)</th>
-                    </tr>
-                </thead>
-                <tbody>
-        <?php
         $shaded = true;
+        $armTotals = [];
 		foreach($budget_data['arms'] as $arm_i => $arm) {
             $arm_num = $arm_i+1;
-            $shaded = !$shaded;
+            $totals = ['procedure_total' => 0, 'effort_total' => 0, 'total' => 0, 'idc_percent' => 0, 'idc_total' => 0];
+            ?>
+            <div>
+            <h5 style="margin-left:10px; "><u>ARM <?=$arm_num?></u></h5>
+            <table class="cc_rev_table blue_table_headers">
+            <thead>
+            <tr>
+                <th>VISIT</th>
+                <th title="TOTAL PROCEDURE COST">TPC <i class="fas fa-info-circle header_info"></i></th>
+                <th title="TOTAL EFFORT COST">TEC <i class="fas fa-info-circle header_info"></i></th>
+                <th title="TOTAL PROCEDURE COST + TOTAL EFFORT COST">TOTAL <i class="fas fa-info-circle header_info"></i></th>
+                <th title="INDIRECT COST = INDIRECT RATE(%) x (TOTAL PROCEDURE COST + TOTAL EFFORT COST)">IDC (<?= $budget_data['idc_rate']; ?>%) <i class="fas fa-info-circle header_info"></i></th>
+                <th title="INDIRECT COST + TOTAL PROCEDURE COST + TOTAL EFFORT COST">TOTAL w/IDC <i class="fas fa-info-circle header_info"></i></th>
+            </tr>
+            </thead>
+            <tbody>
+            <?php
             foreach ($arm['visits'] as $visit_i => $visit) {
                 if (empty($visit)) {continue;}
                 
+                foreach ($totals as $key => $value) {
+                    $totals[$key] = $value + (float)$visit['summary_totals'][$key];
+                }
                 ?>
                 <tr <?= ($shaded ? 'class="shaded"':''); ?>>
-                    <td><?= $arm_num ?></td>
                     <td><?= $visit_i ?></td>
+                    <td class='currency'><?= self::round2Dec($visit['summary_totals']['procedure_total']) ?></td>
+                    <td class='currency'><?= self::round2Dec($visit['summary_totals']['effort_total']) ?></td>
                     <td class='currency'><?= self::round2Dec($visit['summary_totals']['total']) ?></td>
                     <td class='currency'><?= self::round2Dec($visit['summary_totals']['idc_percent']) ?></td>
                     <td class='currency'><?= self::round2Dec($visit['summary_totals']['idc_total']) ?></td>
                 </tr>
                 <?php
             }
-            /*
-			$row_count = count($budget_data['procedures']);
-			for ($row_i = 1; $row_i <= $row_count; $row_i++) {
-				$row_i_0 = $row_i - 1;
-				?>
-				<tr>
-					<td><?= $budget_data['procedures'][$row_i_0]['name'] ?></td>
-					<?php
-					foreach ($arm['visits'] as $visit_i => $visit) {
-						if (!empty($visit)) {
-							if ($visit['procedure_counts'][$row_i_0]['count'] != 0) {
-								$class = " class='nonzero'";
-							} else {
-								$class = "";
-							}
-							echo "<td$class>" . $visit['procedure_counts'][$row_i_0]['count'] . "</td>";
-						}
-					}
-					?>
-				</tr>
-				<?php
-			}*/
-			
-			// add Total $$ row
-			//echo "<tr><td class='no-border'>Total $$</td>";
-			//foreach ($arm['visits'] as $visit_i => $visit) {
-			//	if (!empty($visit)) {
-			//		echo "<td>" . $visit['total'] . "</td>";
-			//	}
-			//}
-			//echo "</tr>";
-			
-		}
-        ?>
-                </tbody>
+            ?>
+                <tr class="arm_total_row">
+                    <td>TOTAL</td>
+                    <td class='currency'><?= self::round2Dec($totals['procedure_total']) ?></td>
+                    <td class='currency'><?= self::round2Dec($totals['effort_total']) ?></td>
+                    <td class='currency'><?= self::round2Dec($totals['total']) ?></td>
+                    <td class='currency'><?= self::round2Dec($totals['idc_percent']) ?></td>
+                    <td class='currency'><?= self::round2Dec($totals['idc_total']) ?></td>
+                </tr>
+            </tbody>
             </table>
-        </div>
-        <?php
+            </div>
+            <br/>
+            <?php
+            $armTotals[$arm_num] = $totals;
+		}
+        
+        return $armTotals;
 	}
     
     public static function round2Dec($number) {
@@ -746,6 +731,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		} else {
 			$budget_data = json_decode($budget_data, true);
 		}
+        $budget_data['idc_rate'] = $cc_data['idc_rate'];
 		
 		// the study intake form that gets attached to email should not have hyperlinks in first column
 		$study_intake_form_no_links = $this->makeStudyIntakeFormForAttachment($cc_data);
@@ -760,7 +746,6 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		$arms_and_visits_survey_link = \REDCap::getSurveyLink($record, "schedule_of_events", $event_id);
 		
 		?>
-		<button type="button" class="btn btn-primary" style="margin: 8px;" onclick="window.print()">Print</button>
 		<div id="cc_summary">
 		<h3>BUDGET FEASIBILITY SUMMARY PAGE FOR COORDINATING CENTER</h3>
 		
@@ -772,21 +757,30 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		<table class="cc_rev_table blue_table_headers">
 			<thead>
 				<tr>
-					<th>FIXED COST</th>
-					<th>FIXED COST DETAIL ($)</th>
+					<th>FEE</th>
+					<th>$</th>
 				</tr>
 			</thead>
 			<tbody>
 			<?php
+            $fixedCostTotal = 0;
             foreach ($cc_data['fixed_costs'] as $i => $fixedCost) {
+                $fixedCostTotal+= (float)$fixedCost['detail'];
+                $formattedFee = self::round2Dec($fixedCost['detail']);
                 echo "<tr><td>" . $fixedCost['label'] . "</td>
-                        <td class='currency'>" . self::round2Dec($fixedCost['detail']) . "</td></tr>";
+                        <td class='currency'>" . $formattedFee . "</td></tr>";
             }
+            $fixedCostTotal = self::round2Dec($fixedCostTotal);
 			?>
+            <tr>
+                <td>Total</td>
+                <td class='currency'><?=$fixedCostTotal?></td>
+            </tr>
 			</tbody>
 		</table>
 		</div>
 
+            <?php /*
         <div class='pba'>
             <h5 class="table_title"><u><a href='<?=$personnel_costs_survey_link?>'>PERSONNEL COSTS</a></u></h5>
             <table class="cc_rev_table blue_table_headers">
@@ -806,6 +800,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
                 </tbody>
             </table>
         </div>
+
 		
 		<!--PROCEDURE COSTS SUMMARY REVIEW-->
 		<div class='pbb pba'>
@@ -829,11 +824,51 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			</tbody>
 		</table>
 		</div>
-		
+		*/?>
+
 		<!--SCHEDULE OF EVENTS REVIEW-->
 		<div class='pbb pba'>
 		<h5 class="table_title"><u>SCHEDULE OF EVENTS REVIEW</u></h5>
-		<?php $this->showStaticScheduleArms($budget_data, $arms_and_visits_survey_link); ?>
+
+		<?php $armTotals = $this->showStaticScheduleArms($budget_data, $arms_and_visits_survey_link); ?>
+		</div>
+
+		<!--FINAL EVALUATION-->
+		<div class='pba'>
+		<h5 class="table_title"><u>FINAL EVALUATION</u></h5>
+		<table class="cc_rev_table blue_table_headers">
+			<thead>
+				<tr>
+					<th>DESCRIPTION</th>
+					<th>$</th>
+				</tr>
+			</thead>
+			<tbody>
+			<?php
+            $totalProjectCost = (float)$fixedCostTotal;
+            foreach ($armTotals as $armNum => $armTotal) {
+                $accrualGoal = (float)($cc_data["arm_{$armNum}_accrual_goal"] ?? 0);
+                $accrualLabel = $accrualGoal;
+                if ($accrualGoal <= 0) {
+                    //No accrual goal entered for this arm, so count its cost once rather than zeroing it out
+                    $accrualGoal = 1;
+                    $accrualLabel = 'none, counted as 1';
+                }
+                $totalProjectCost+= $armTotal['idc_total'] * $accrualGoal;
+                echo "<tr><td>Per patient cost per arm $armNum<br/>(arm $armNum effort + procedural cost for all visits)<br/>Accrual goal: $accrualLabel</td>
+                        <td class='currency'>" . self::round2Dec($armTotal['idc_total']) . "</td></tr>";
+            }
+			?>
+			<tr>
+				<td>Administration Fee</td>
+				<td class='currency'><?=$fixedCostTotal?></td>
+			</tr>
+			<tr>
+				<td>Total Project Cost</td>
+				<td class='currency'><?=self::round2Dec($totalProjectCost)?></td>
+			</tr>
+			</tbody>
+		</table>
 		</div>
 		
 		</div>
@@ -901,6 +936,12 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				updateScheduleField: function(scheduleString) {
 					var field_name = BudgetSurvey.schedule_field;
 					$("textarea[name='" + field_name + "']").val(scheduleString);
+
+					// setting the value from script doesn't fire a change event, so flag the change
+					// for REDCap's own "leave page?" prompt. Its save buttons turn that prompt off
+					if (Budget.initialized && typeof setDataEntryFormValuesChanged === 'function') {
+						setDataEntryFormValuesChanged(field_name);
+					}
 				}
 			}
 			
@@ -998,6 +1039,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 						div.html(data);
 					});
 				}
+				// print button goes with the survey buttons at the end of the page
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
+				$("button.print_summary").button();
 			});
 		</script>
 		<?php
@@ -1334,88 +1378,6 @@ HEREDOC;
 		return $names;
 	}
 	
-	public function createSiteInstances($record_id) {
-		// this function is called upon completing the survey containing [send_to_sites] (if [send_to_sites] === '1' for the associated record)
-		$parameters = [
-			"project_id" => $this->getProjectId(),
-			"return_format" => 'array',
-			"records" => $record_id,
-			"fields" => 'eoi'
-		];
-		$data = \REDCap::getData($parameters);
-		$eoi_count = intval(reset($data[$record_id])['eoi']);
-		$log_message = "Attempting to create site instances upon submission of survey containing [sites_to_send] field:\n";
-	
-		if ($eoi_count > 0) {
-			// get current instance data and site names
-			$instances = $this->getSiteInstances($record_id);
-			$site_names = $this->getInstitutionNames($record_id);
-	
-			// if there are instances missing, add them
-			for ($site_index = 1; $site_index <= $eoi_count; $site_index++) {
-				$found = false;
-				foreach($instances as $instance) {
-					if ($instance['redcap_repeat_instance'] == $site_index) {
-						$found = true;
-						break;
-					}
-				}
-	
-				if (!$found) {
-					$missing_instance = [];
-					$primary_key_name = $this->getRecordIdField();
-					$missing_instance[$primary_key_name] = "$record_id";
-					$missing_instance['redcap_repeat_instance'] = $site_index;
-					$missing_instance['redcap_event_name'] = "event_1_arm_1";
-					$missing_instance['institution'] = $site_names[$site_index];
-					$instances[] = $missing_instance;
-				}
-			}
-	
-			// set form complete status 0s for instances whose form complete field is empty
-			// if instance institution name is empty, try to fill that, too
-			foreach ($instances as $instance) {
-				if (empty($instance['institution']))
-					$instance['institution'] = $site_names[$instance['redcap_repeat_instance']];
-			}
-	
-			// save all instances
-			$payload = json_encode($instances);
-			$parameters = [
-				"project_id" => $this->getProjectId(),
-				"dataFormat" => 'json',
-				"data" => $payload
-			];
-			$result = \REDCap::saveData($parameters);
-	
-			// determine log message
-			if (!empty($result['errors'])) {
-				$log_message .= "FAILURE\nThe [eoi] field for record '$record_id' is > 0 but there was an error saving the data:\n";
-				$log_message .= "\\REDCap::saveData return array ['errors']:\n" . print_r($result['errors'], true) . "\n";
-				// $log_message .= "\\REDCap::saveData data argument given:\n" . print_r($payload, true);
-			} else {
-				// refresh instances array from db so we can verify instance count
-				$instances = $this->getSiteInstances($record_id);
-	
-				// count instances of second event
-				$sum = 0;
-				foreach ($instances as $instance) {
-					if ($instance['redcap_event_name'] == 'event_1_arm_1')
-						$sum++;
-				}
-				if ($sum >= $eoi_count) {
-					$log_message .= "SUCCESS\nRecord '$record_id' has at least $eoi_count instances of event 'Event 1'";
-				} else {
-					$log_message .= "FAILURE\n\\REDCap::saveData returned no errors, but the module failed to verify the creation of $eoi_count new 'Event 1' instances. Count: $sum.";
-				}
-			}
-		} else {
-			$log_message .= "FAILURE\nThe [eoi] field for record '$record_id' is not > 0.";
-		}
-	
-		\REDCap::logEvent($this->moduleName, $log_message);
-	}
-	
 	public function determineRecordIdFromMessage($email_message) {
 		// $pattern = "/You have been identified as a possible site for (.*?)\./";
 		$pattern = "/with their proposal titled: (.*?)\./";
@@ -1471,17 +1433,17 @@ HEREDOC;
 	}
 	
 	public function makeStudyIntakeForm($cc_data) {
-		$td1 = $cc_data['cc_contact_person_fn'] . ' ' . $cc_data['cc_contact_person_ln'] . '; ' . $cc_data['cc_email'] . '; ' . $cc_data['cc_phone_number'];
+		$td1 = $cc_data['cc_contact_person_fn'] . ' ' . $cc_data['cc_contact_person_ln'] . '<br/>' . $cc_data['cc_email'] . '<br/>' . $cc_data['cc_phone_number'];
 		$funding_mechanism = $cc_data['funding_mechanism'] ?? $cc_data['funding_other'];
 		
-		$survey_link = \REDCap::getSurveyLink($cc_data['record_id'], $this->study_intake_form_name, $cc_data['event_id']);
+		$survey_link = \REDCap::getSurveyLink($cc_data[$this->getRecordIdField()], $this->study_intake_form_name, $this->getFirstEventId());
 		
 		if (!empty($cc_data['protocol_synopsis'])) {
 			$project_id = $this->getProjectId();
 			$page = $this->study_intake_form_name;
 			$edoc_id = $cc_data['protocol_synopsis'];
 			$edoc_id_hash = \Files::docIdHash($edoc_id);
-			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data['record_id']}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
+			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data[$this->getRecordIdField()]}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
 			$protocol_link = "<a href='$protocol_link'>Protocol Synopsis File</a>";
 		} else {
 			$protocol_link = "<small style='font-weight: bold; color: #777;'>(No protocol synopsis file attached)</small>";
@@ -1490,8 +1452,8 @@ HEREDOC;
 		$styles = [];
 		$styles['title'] = "style=\"font-weight: 200; font-size: 1.5rem; align-self: start; margin-left: 12%; margin-top: 24px;\"";
 		$styles['table'] = "style=\"border: 1px solid black; font-size: 1rem; padding: 8px; text-align: center;\"";
-		$styles['th'] = "style=\"border: 1px solid black; font-size: 1rem; color: white; padding: 6px 18px 24px 18px; text-align: center;\"";
-		$styles['td'] = "style=\"border: 1px solid black; font-size: 1rem; padding: 8px; text-align: center;\"";
+		$styles['th'] = "style=\"border: 1px solid black; font-size: 1rem; color: white; padding: 6px 18px 24px 18px; text-align: left;\"";
+		$styles['td'] = "style=\"border: 1px solid black; font-size: 1rem; padding: 8px; text-align: left;\"";
 		
 		return <<<HEREDOC
 		<!--STUDY INTAKE FORM-->
@@ -1518,31 +1480,24 @@ HEREDOC;
 					<td {$styles['td']}>$protocol_link</td>
 				</tr>
 				<tr>
-					<td {$styles['td']}>Brief Study Description</td>
-					<td {$styles['td']}>{$cc_data['brief_stud_description']}</td>
+					<td {$styles['td']}>Sponsor/Funding Source</td>
+					<td {$styles['td']}>{$cc_data['cc_name']}</td>
 				</tr>
 				<tr>
-					<td {$styles['td']}>Description of Study Intervention</td>
-					<td {$styles['td']}>{$cc_data['prop_summary_describe2_5f5']}</td>
+					<td {$styles['td']}>Accrual Goal</td>
+					<td {$styles['td']}>{$cc_data['accrual_goal']}</td>
 				</tr>
 				<tr>
-					<td {$styles['td']}>Enrollment Goals</td>
-					<td {$styles['td']}>
-						Estimated number of subjects: {$cc_data['number_subjects']}<br>
-						Study Population: {$cc_data['study_population']}<br>
-						Estimated number of sites: {$cc_data['number_sites']}
-					</td>
+					<td {$styles['td']}>IDC %</td>
+					<td {$styles['td']}>{$cc_data['idc_rate']}</td>
 				</tr>
 				<tr>
-					<td {$styles['td']}>Funding/Support for the Proposal</td>
-					<td {$styles['td']}>Current funding source: {$cc_data['funding_source']}<br>
-						Funding mechanism: $funding_mechanism<br>
-						Identified I/C: {$cc_data['institute_center']}<br>
-						Grant/application number: {$cc_data['grant_app_no']}<br>
-						FOA (if applicable): {$cc_data['funding_opp_announcement']}<br>
-						Anticipated total budget (direct and indirect): {$cc_data['anticipated_budget']}<br>
-						Total duration of funding period: {$cc_data['funding_duration']}
-					</td>
+					<td {$styles['td']}>IRB Number</td>
+					<td {$styles['td']}>{$cc_data['irb_number']}</td>
+				</tr>
+				<tr>
+					<td {$styles['td']}>eSMART Number</td>
+					<td {$styles['td']}>{$cc_data['esmart_number']}</td>
 				</tr>
 			</tbody>
 		</table>
@@ -1563,7 +1518,7 @@ HEREDOC;
 			$page = $this->study_intake_form_name;
 			$edoc_id = $cc_data['protocol_synopsis'];
 			$edoc_id_hash = \Files::docIdHash($edoc_id);
-			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data['record_id']}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
+			$protocol_link = APP_PATH_WEBROOT . "DataEntry/file_download.php?pid=$project_id&field_name=protocol_synopsis&record={$cc_data[$this->getRecordIdField()]}&event_id={$this->getFirstEventId()}&doc_id_hash=$edoc_id_hash&instance=1&id=$edoc_id";
 			$protocol_link = "<a href='$protocol_link'>Protocol Synopsis File</a>";
 		} else {
 			$protocol_link = "<small style='font-weight: bold; color: #777;'>(No protocol synopsis file attached)</small>";
@@ -1705,19 +1660,6 @@ HEREDOC;
     
     public function redcap_survey_complete($project_id, $record, $instrument, $event_id, $group_id, $survey_hash, $response_id, $repeat_instance) {
         $this->initialize();
-        if ($instrument == $this->send_to_sites_instrument) {
-            $parameters = [
-                "project_id"    => $project_id,
-                "return_format" => 'json',
-                "records"       => $record,
-                "fields"        => 'send_to_sites'
-            ];
-        
-            $data = json_decode(\REDCap::getData($parameters), true);
-            if ($data[0]['send_to_sites'] === '1') {
-                $this->createSiteInstances($record);
-            }
-        }
     
         $request_uri = $_SERVER['REQUEST_URI'];
         if (strpos($request_uri, '__gotosurvey=') !== false) {
