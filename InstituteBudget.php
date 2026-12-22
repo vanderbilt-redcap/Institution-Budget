@@ -12,6 +12,8 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
     private $summary_review_instrument;
     private $budget_table_instrument;
     private $procedures_instrument;
+    // record data cache for getScheduleRecordData
+    private $sched_record_data;
 
     private $priceCheckerApi;
     
@@ -79,10 +81,6 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			for ($arm = 1; $arm <= 5; $arm++) {
 				$fields[] = "arm_name_$arm";
 				$fields[] = "visits_in_arm_$arm";
-				for ($visit = 1; $visit <= 100; $visit++) {
-					$suffix = $arm == 1 ? "" : "_$arm";
-					$fields[] = "visit$visit$suffix";
-				}
 			}
             for ($personCost = 1; $personCost <= 4; $personCost++) {
                 $fields[] = "cost_pc_$personCost";
@@ -117,20 +115,11 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		$arms = [];
 		if ($arm_count = $data['arms']) {
 			for ($arm_i = 1; $arm_i <= $arm_count; $arm_i++) {
-				$arm = [
+				// visits have no names, only a count
+				$arms[] = [
 					"name" => $data["arm_name_$arm_i"],
-					"visits" => []
+					"visit_count" => (int)$data["visits_in_arm_$arm_i"]
 				];
-				
-				$visit_count = $data["visits_in_arm_$arm_i"];
-				for ($visit_i = 1; $visit_i <= $visit_count; $visit_i++) {
-					$suffix = $arm_i == 1 ? "" : "_$arm_i";
-					$arm['visits'][] = [
-						"name" => $data["visit" . $visit_i . $suffix]
-					];
-				}
-				
-				$arms[] = $arm;
 			}
 		}
 		return $arms;
@@ -187,6 +176,217 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		}
 		
 		return $data[0][$budget_table_field];
+	}
+
+	/*
+	 * Schedule of Events (SoE) storage
+	 * Each arm is one module log entry, since a field value is capped at 64 KB. An arm holds:
+	 * name, visit_count (visits have no names), procedures and efforts (row names),
+	 * procedure_counts and effort_counts ([row][visit]), totals ([visit][SOE_TOTAL_KEYS])
+	 * Rows are matched to the instruments by name, so renamed or removed procedures lose their counts
+	 */
+	const SOE_LOG_MESSAGE = 'soe_arm';
+	const SOE_TOTAL_KEYS = ['procedure_total', 'effort_total', 'total', 'idc_percent', 'idc_total'];
+
+	public function getSoeArms($record) {
+		$arms = [];
+		$result = $this->queryLogs("SELECT arm, soe_data WHERE record = ? AND message = ?", [$record, self::SOE_LOG_MESSAGE]);
+		while ($row = $result->fetch_assoc()) {
+			$arms[(int)$row['arm']] = json_decode($row['soe_data'], true);
+		}
+		if (!empty($arms)) {
+			ksort($arms);
+			return array_values($arms);
+		}
+
+		// not migrated yet, so read the old schedule of events field
+		$legacy = $this->getBudgetTableData($record);
+		if (!is_string($legacy) || $legacy === '') {
+			return [];
+		}
+		$legacy = json_decode($legacy, true);
+		if (empty($legacy['arms'])) {
+			// empty, or cut off at the field size limit
+			return [];
+		}
+		return $this->convertLegacySoe($legacy);
+	}
+
+	private function convertLegacySoe($legacy) {
+		$procedures = array_column($legacy['procedures'] ?? [], 'name');
+		$efforts = array_column($legacy['efforts'] ?? [], 'name');
+		$arms = [];
+		foreach ($legacy['arms'] as $legacy_arm) {
+			$arm = [
+				'name' => $legacy_arm['name'] ?? '',
+				'visit_count' => 0,
+				'procedures' => $procedures,
+				'efforts' => $efforts,
+				'procedure_counts' => array_fill(0, count($procedures), []),
+				'effort_counts' => array_fill(0, count($efforts), []),
+				'totals' => [],
+				// tells the SoE page to save every arm, which moves the record to the log
+				'legacy' => true
+			];
+			foreach ($legacy_arm['visits'] as $visit) {
+				// visits are 1-based, index 0 is empty
+				if (empty($visit)) {continue;}
+				$arm['visit_count']++;
+				$proc_map = array_column($visit['procedure_counts'] ?? [], 'count', 'name');
+				foreach ($procedures as $row => $name) {
+					$arm['procedure_counts'][$row][] = $proc_map[$name] ?? 0;
+				}
+				$effort_map = array_column($visit['effort_counts'] ?? [], 'count', 'name');
+				foreach ($efforts as $row => $name) {
+					$arm['effort_counts'][$row][] = $effort_map[$name] ?? 0;
+				}
+				$totals = [];
+				foreach (self::SOE_TOTAL_KEYS as $key) {
+					$totals[] = (float)($visit['summary_totals'][$key] ?? 0);
+				}
+				$arm['totals'][] = $totals;
+			}
+			$arms[] = $arm;
+		}
+		return $arms;
+	}
+
+	// $arms is keyed by arm number (1-based), only the arms that changed
+	public function saveSoeArms($record, $arms, $arm_count) {
+		foreach ($arms as $arm_num => $arm) {
+			unset($arm['legacy']);
+			$this->removeLogs("record = ? AND message = ? AND arm = ?", [$record, self::SOE_LOG_MESSAGE, $arm_num]);
+			$this->log(self::SOE_LOG_MESSAGE, [
+				'record' => $record,
+				'arm' => $arm_num,
+				'soe_data' => json_encode($arm)
+			]);
+		}
+
+		// remove arms that were deleted
+		$result = $this->queryLogs("SELECT arm WHERE record = ? AND message = ?", [$record, self::SOE_LOG_MESSAGE]);
+		while ($row = $result->fetch_assoc()) {
+			if ((int)$row['arm'] > $arm_count) {
+				$this->removeLogs("record = ? AND message = ? AND arm = ?", [$record, self::SOE_LOG_MESSAGE, $row['arm']]);
+			}
+		}
+
+		// the old field isn't read once the log has data, so clear it
+		$schedule_field = $this->getProjectSetting('budget_table_field');
+		$params = [
+			"project_id" => $this->getProjectId(),
+			"return_format" => "array",
+			"records" => "$record",
+			"fields" => [$schedule_field]
+		];
+		$field_data = \REDCap::getData($params)[$record] ?? [];
+		foreach ($field_data as $event_id => $event_data) {
+			if (is_array($event_data) && ($event_data[$schedule_field] ?? '') !== '') {
+				\REDCap::saveData($this->getProjectId(), 'array', [$record => [$event_id => [$schedule_field => '']]], 'overwrite');
+			}
+		}
+	}
+
+	public function getIdcRate($record) {
+		$params = [
+			"project_id" => $this->getProjectId(),
+			"return_format" => "array",
+			"records" => "$record",
+			"fields" => ['idc_rate']
+		];
+		$idc_data = \REDCap::getData($params)[$record] ?? [];
+		$idc_data = reset($idc_data);
+		return $idc_data['idc_rate'] ?? 0;
+	}
+
+	// match the saved SoE rows to the current instruments and recalculate the totals
+	public function syncSoeWithInstruments($record) {
+		$arms = $this->getSoeArms($record);
+		if (empty($arms)) {
+			return;
+		}
+
+		$_GET['rid'] = $record;
+		$this->sched_record_data = null;
+		$procedures = $this->getProcedures();
+		$efforts = $this->getEffortCosts();
+		$idc_rate = (float)$this->getIdcRate($record);
+
+		// routine care procedures cost nothing on the SoE (see refreshProceduresBank in budget.js)
+		$proc_costs = [];
+		foreach ($procedures as $procedure) {
+			$proc_costs[] = $procedure['routine_care_procedure_form'] == '1' ? 0 : (float)$procedure['cost'];
+		}
+		$effort_costs = array_map(function($effort) {return (float)$effort['cost'];}, $efforts);
+
+		$changed_arms = [];
+		foreach ($arms as $arm_i => $arm) {
+			$synced = $arm;
+			unset($synced['legacy']);
+			$visit_count = (int)$arm['visit_count'];
+			$synced['procedures'] = array_column($procedures, 'name');
+			$synced['efforts'] = array_column($efforts, 'name');
+			$synced['procedure_counts'] = $this->matchSoeRows($arm['procedures'], $arm['procedure_counts'], $synced['procedures'], $visit_count);
+			$synced['effort_counts'] = $this->matchSoeRows($arm['efforts'], $arm['effort_counts'], $synced['efforts'], $visit_count);
+
+			$synced['totals'] = [];
+			for ($v = 0; $v < $visit_count; $v++) {
+				$proc_total = 0;
+				foreach ($synced['procedure_counts'] as $row => $counts) {
+					$proc_total += $counts[$v] * $proc_costs[$row];
+				}
+				$effort_total = 0;
+				foreach ($synced['effort_counts'] as $row => $counts) {
+					$effort_total += $counts[$v] * $effort_costs[$row];
+				}
+				$total = $proc_total + $effort_total;
+				$idc = $total * $idc_rate / 100;
+				$synced['totals'][] = [$proc_total, $effort_total, $total, $idc, $total + $idc];
+			}
+
+			if (!empty($arm['legacy']) || $synced != $arm) {
+				$changed_arms[$arm_i + 1] = $synced;
+			}
+		}
+
+		if (!empty($changed_arms)) {
+			$this->saveSoeArms($record, $changed_arms, count($arms));
+		}
+	}
+
+	// counts for $new_names rows, taken from the saved row with the same name
+	private function matchSoeRows($old_names, $old_counts, $new_names, $visit_count) {
+		$old_rows = [];
+		foreach ($old_names as $row => $name) {
+			// first row wins if a name is repeated
+			if (!isset($old_rows[$name])) {
+				$old_rows[$name] = $row;
+			}
+		}
+		$counts = [];
+		foreach ($new_names as $name) {
+			$row = $old_rows[$name] ?? null;
+			$row_counts = [];
+			for ($v = 0; $v < $visit_count; $v++) {
+				$row_counts[] = $row === null ? 0 : ($old_counts[$row][$v] ?? 0);
+			}
+			$counts[] = $row_counts;
+		}
+		return $counts;
+	}
+
+	// names of procedures that have a count in any arm
+	public function getSoeCountedProcedures($record) {
+		$names = [];
+		foreach ($this->getSoeArms($record) as $arm) {
+			foreach ($arm['procedure_counts'] as $row => $counts) {
+				if (array_sum($counts) > 0) {
+					$names[$arm['procedures'][$row]] = true;
+				}
+			}
+		}
+		// numeric names become integer keys, so turn them back into strings
+		return array_map('strval', array_keys($names));
 	}
     
     //TODO Remove or update once we figure out if this feature is staying
@@ -521,55 +721,22 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 	}
     
 	public function downloadScheduleOfEventsCsv($record) {
-		$budget_data = $this->getBudgetTableData($record);
-		if (empty($budget_data)) {
+		$arms = $this->getSoeArms($record);
+		if (empty($arms)) {
 			return;
 		}
-		$budget_data = json_decode($budget_data, true);
-		
-		$fields = ['idc_rate', 'proc'];
-		for ($proc = 1; $proc <= 100; $proc++) {
-			$fields[] = "procedure$proc";
-			$fields[] = "cpt$proc";
-			$fields[] = "cost$proc";
-			$fields[] = "comments_$proc";
-		}
-		$params = [
-			"project_id" => $this->getProjectId(),
-			"return_format" => "array",
-			"records" => "$record",
-			"fields" => $fields
-		];
-		$record_data = \REDCap::getData($params)[$record];
-		$idc_rate = 0;
-		$procedures = [];
-		if (!empty($record_data)) {
-			$record_data = reset($record_data);
-			$idc_rate = $record_data['idc_rate'];
-			// procedure info comes from the instrument fields so procedures added after the SoE was saved still show up
-			for ($proc = 1; $proc <= (int)$record_data['proc']; $proc++) {
-				$procedures[] = [
-					'name' => $record_data["procedure$proc"],
-					'cpt' => $record_data["cpt$proc"],
-					'cost' => $record_data["cost$proc"],
-					'comment' => $record_data["comments_$proc"]
-				];
-			}
-		}
-		
+		$idc_rate = $this->getIdcRate($record);
+
+		// procedure info and effort rates come from the instruments, so procedures added after the SoE was saved still show up
+		$_GET['rid'] = $record;
+		$procedures = $this->getProcedures();
+		$effort_costs = array_column($this->getEffortCosts(), 'cost', 'name');
+
 		header('Content-Type: text/csv');
 		header("Content-Disposition: attachment; filename=\"schedule_of_events_$record.csv\"");
 		$out = fopen('php://output', 'w');
-		
-		foreach ($budget_data['arms'] as $arm_i => $arm) {
-			$visits = [];
-			foreach ($arm['visits'] as $visit_i => $visit) {
-				if (empty($visit)) {continue;}
-				$visit['procedure_map'] = array_column($visit['procedure_counts'], 'count', 'name');
-				$visit['effort_map'] = array_column($visit['effort_counts'], 'count', 'name');
-				$visits[$visit_i] = $visit;
-			}
-			
+
+		foreach ($arms as $arm_i => $arm) {
 			$arm_num = $arm_i + 1;
 			$arm_name = trim($arm['name'] ?? '');
 			$arm_label = "ARM $arm_num";
@@ -579,49 +746,47 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			}
 			fputcsv($out, [$arm_label], ',', '"', '');
 			
-			$row = ['Procedure Name', 'CPT Code', 'Unit Cost'];
-			foreach ($visits as $visit_i => $visit) {
-				$row[] = "Visit $visit_i";
+			$visit_headers = [];
+			for ($visit_num = 1; $visit_num <= $arm['visit_count']; $visit_num++) {
+				$visit_headers[] = "Visit $visit_num";
 			}
-			$row[] = 'Comments';
+			$row = array_merge(['Procedure Name', 'CPT Code', 'Unit Cost'], $visit_headers, ['Comments']);
 			fputcsv($out, $row, ',', '"', '');
-			
+
+			// SoE rows are matched to the instrument by name
+			$proc_rows = array_flip($arm['procedures']);
 			foreach ($procedures as $procedure) {
-				$row = [$procedure['name'], $procedure['cpt'], $procedure['cost']];
-				foreach ($visits as $visit) {
-					$row[] = $visit['procedure_map'][$procedure['name']] ?? 0;
-				}
-				$row[] = $procedure['comment'];
+				$proc_row = $proc_rows[$procedure['name']] ?? null;
+				$counts = $proc_row === null ? array_fill(0, $arm['visit_count'], 0) : $arm['procedure_counts'][$proc_row];
+				$row = array_merge([$procedure['name'], $procedure['cpt'], $procedure['cost']], $counts, [$procedure['comment']]);
 				fputcsv($out, $row, ',', '"', '');
 			}
+			$total_index = array_flip(self::SOE_TOTAL_KEYS);
 			// blank cells keep the visit columns lined up under the procedure table's visit headers
 			$row = ['Total $$', '', ''];
-			foreach ($visits as $visit) {
-				$row[] = self::round2Dec($visit['summary_totals']['procedure_total']);
+			foreach ($arm['totals'] as $totals) {
+				$row[] = self::round2Dec($totals[$total_index['procedure_total']]);
 			}
 			fputcsv($out, $row, ',', '"', '');
-			
+
 			fwrite($out, "\n");
-			$row = ['Effort Costs', '', 'Cost per Hour'];
-			foreach ($visits as $visit_i => $visit) {
-				$row[] = "Visit $visit_i";
-			}
+			$row = array_merge(['Effort Costs', '', 'Cost per Hour'], $visit_headers);
 			fputcsv($out, $row, ',', '"', '');
-			foreach ($budget_data['efforts'] as $effort) {
+			foreach ($arm['efforts'] as $effort_row => $effort_name) {
 				// effort names are field labels like "Cost (PI)", only keep the role in the parentheses
-				$effort_label = preg_match('/\((.+)\)/', $effort['name'], $matches) ? $matches[1] : $effort['name'];
-				$row = [$effort_label, '', $effort['cost']];
-				foreach ($visits as $visit) {
-					$row[] = number_format((float)($visit['effort_map'][$effort['name']] ?? 0), 1);
+				$effort_label = preg_match('/\((.+)\)/', $effort_name, $matches) ? $matches[1] : $effort_name;
+				$row = [$effort_label, '', $effort_costs[$effort_name] ?? 0];
+				foreach ($arm['effort_counts'][$effort_row] as $count) {
+					$row[] = number_format((float)$count, 1);
 				}
 				fputcsv($out, $row, ',', '"', '');
 			}
 			$row = ['Total Effort $$', '', ''];
-			foreach ($visits as $visit) {
-				$row[] = self::round2Dec($visit['summary_totals']['effort_total']);
+			foreach ($arm['totals'] as $totals) {
+				$row[] = self::round2Dec($totals[$total_index['effort_total']]);
 			}
 			fputcsv($out, $row, ',', '"', '');
-			
+
 			fwrite($out, "\n");
 			fputcsv($out, ['Costs Summary'], ',', '"', '');
 			$summary_rows = [
@@ -631,8 +796,8 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			];
 			foreach ($summary_rows as $label => $key) {
 				$row = [$label, '', ''];
-				foreach ($visits as $visit) {
-					$row[] = self::round2Dec($visit['summary_totals'][$key]);
+				foreach ($arm['totals'] as $totals) {
+					$row[] = self::round2Dec($totals[$total_index[$key]]);
 				}
 				fputcsv($out, $row, ',', '"', '');
 			}
@@ -847,12 +1012,14 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			// throw new \Exception("Tried to output CC Summary Review page, but argument \$cc_data is empty.");
 		// }
 		global $record;
-		$budget_data = $this->getBudgetTableData($record);
-		if (empty($budget_data)) {
-			// throw new \Exception("Tried to output CC Summary Review page, but argument \$cc_data is empty.");
-			$budget_data = [];
-		} else {
-			$budget_data = json_decode($budget_data, true);
+		// showStaticScheduleArms only needs each visit's totals (visits are 1-based)
+		$budget_data = ['arms' => []];
+		foreach ($this->getSoeArms($record) as $arm) {
+			$visits = [null];
+			foreach ($arm['totals'] as $totals) {
+				$visits[] = ['summary_totals' => array_combine(self::SOE_TOTAL_KEYS, $totals)];
+			}
+			$budget_data['arms'][] = ['visits' => $visits];
 		}
         $budget_data['idc_rate'] = $cc_data['idc_rate'];
 		
@@ -1008,7 +1175,17 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
   
 		// retrieve name of configured budget table field
 		$schedule_field = $this->getProjectSetting('budget_table_field');
-  
+
+		// the form is already rendered when this hook runs, so swap the field for a loading
+		// message right away instead of waiting for the table to build on document ready
+		?>
+		<script type="text/javascript">
+			$('#<?= $schedule_field; ?>-tr')
+				.before("<div id='budgetTable'><img src='<?= $this->getUrl('icons/progress_circle.gif'); ?>' alt=''> Loading Schedule of Events...</div>")
+				.hide();
+		</script>
+		<?php
+
 		// start buffering to catch getBudgetTable output (html)
 		ob_start();
         // TODO refactor when converting to twig
@@ -1021,28 +1198,10 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		$budget_table = str_replace(array("\n", "\r", "\t"), '', $budget_table);
 		// we didn't use json_encode above because getBudgetTable.php outputs HTML, not JSON
 		
-		// get existing schedule_of_events_json (contains procedure counts)
-		$data_params = [
-			"project_id" => $this->getProjectId(),
-			"return_format" => "array",
-			"records" => "$record",
-			"fields" => [$schedule_field, 'idc_rate']
-		];
-		$soe_data = \REDCap::getData($data_params)[$record];
-        $idcRate = 0;
-        if (!empty($soe_data)) {
-            $soe_data = reset($soe_data);
-            $idcRate = $soe_data['idc_rate'];
-            if (!empty($soe_data[$schedule_field])) {
-                $soe_data = $soe_data[$schedule_field];
-            } else {
-                unset($soe_data);
-            }
-        }
-        if (empty($soe_data)) {
-            $soe_data = '{}';
-        }
-		
+		// saved counts, one entry per arm
+		$soe_arms = $this->getSoeArms($record);
+        $idcRate = $this->getIdcRate($record);
+
 		?>
 		<script type="text/javascript">
 			Budget = {
@@ -1055,15 +1214,12 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 			BudgetSurvey = {
 				schedule_field: "<?= $schedule_field; ?>",
 				budget_table: "<?=$budget_table;?>",
-				soe_data: <?=$soe_data;?>,
-				updateScheduleField: function(scheduleString) {
-					var field_name = BudgetSurvey.schedule_field;
-					$("textarea[name='" + field_name + "']").val(scheduleString);
-
-					// setting the value from script doesn't fire a change event, so flag the change
+				soe_arms: <?= json_encode($soe_arms, JSON_HEX_TAG|JSON_HEX_AMP); ?>,
+				markChanged: function() {
+					// changes aren't written to a field until submit, so flag them
 					// for REDCap's own "leave page?" prompt. Its save buttons turn that prompt off
 					if (Budget.initialized && typeof setDataEntryFormValuesChanged === 'function') {
-						setDataEntryFormValuesChanged(field_name);
+						setDataEntryFormValuesChanged(BudgetSurvey.schedule_field);
 					}
 				}
 			}
@@ -1078,9 +1234,8 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				// if (BudgetSurvey.soe_json.length > 0) {
 				// 	BudgetSurvey.soe_data = JSON.parse(BudgetSurvey.soe_json);
 				// }
-				var fieldname = BudgetSurvey.schedule_field;
-				$('#' + fieldname + '-tr').before("<div id='budgetTable'>" + BudgetSurvey.budget_table + "</div>")
-				$('#' + fieldname + '-tr').hide();
+				// replaces the loading message added above
+				$('#budgetTable').html(BudgetSurvey.budget_table);
 			});
 		</script>
 		<script type='text/javascript' src='<?= $this->getUrl('js/budget.js'); ?>'></script>
@@ -1143,7 +1298,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		$cc_html_url = $this->getUrl("cc_summary.php");
 		$soe_csv_url = $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record";
 		// csv has nothing to download until the SoE is saved
-		$soe_csv_disabled = empty($this->getBudgetTableData($record)) ? 'disabled' : '';
+		$soe_csv_disabled = empty($this->getSoeArms($record)) ? 'disabled' : '';
 		$cc_replace_field = "summary_review_upload";
 		?>
 		<script type="text/javascript">
@@ -1343,62 +1498,6 @@ HEREDOC;
 			});
 		</script>
 		<?php
-	}
-	
-	public function overwriteProceduresOnSOESaved($record) {
-		if (empty($record)) {
-			\REDCap::logEvent($this->moduleName, "Failed to overwrite Procedures instrument data upon saving Schedule of Event due to empty \$record value.");
-			return false;
-		}
-		
-		// get precursor data
-		$soe_data = $this->getBudgetTableData($record);
-		$soe_data = json_decode($soe_data, true);
-		$procedures = $soe_data['procedures'];
-		
-		// make data object
-		$data_to_save = [];
-		
-		// start settings data to be saved
-		$rid_field = $this->getRecordIdField();
-		$data_to_save[$rid_field] = $record;
-		$data_to_save['proc'] = count($procedures);
-		
-		foreach ($procedures as $index => $procedure) {
-			unset($cost, $i1);
-			
-			// 0 to 1-based indexing
-			$i1 = $index+1;
-			
-			// formatting -- cost1, cost2, etc require number_2d validation (REDCap enforced)
-			$cost = number_format((float) $procedure['cost'], 2);
-			
-			// remove non-numeric, non-period characters (commas were causing number_2d validation failure)
-			$cost = preg_replace("/[^0-9.]/", "", $cost);
-			
-			$data_to_save["procedure$i1"] = $procedure['name'];
-			$data_to_save["cost$i1"] = $cost;
-			$data_to_save["cpt$i1"] = $procedure['cpt'];
-			$data_to_save["comments_$i1"] = $procedure['comment'];
-			if ($procedure['routine_care'] != "1") {
-				$data_to_save["rtc_$i1"] = '0';
-			} else {
-				$data_to_save["rtc_$i1"] = '1';
-			}
-		}
-		
-		$save_params = [
-			"project_id" => $this->getProjectId(),
-			"dataFormat" => "json",
-			"overwriteBehavior" => "normal",
-			"data" => json_encode([$data_to_save])
-		];
-		$result = \REDCap::saveData($save_params);
-		if (gettype($result) == 'string') {
-			\REDCap::logEvent($this->moduleName, "Failed to overwrite Procedures instrument data upon saving Schedule of Event.\r\nREDCap::saveData error: $result");
-		} elseif (!empty($result['errors'])) {
-			\REDCap::logEvent($this->moduleName, "Failed to overwrite Procedures instrument data upon saving Schedule of Event.\r\nREDCap::saveData errors: " . implode("\n", $result['errors']));
-		}
 	}
 	
 	//public function downloadProceduresWorkbook($record_id, $event_id, $instance) {
@@ -1761,6 +1860,45 @@ HEREDOC;
                 <script type="application/javascript"> let ajax_url = '<?= $this->getUrl('ajax.php'); ?>';</script>
                 <script type='text/javascript' src='<?= $this->getUrl('js/priceChecker.js'); ?>'></script>
             <?php
+            // saving updates the Schedule of Events (see redcap_save_record), so warn before counts are dropped
+            $counted_procedures = $this->getSoeCountedProcedures($record);
+            if (!empty($counted_procedures)) {
+                ?>
+                <script type="text/javascript">
+                    $(document).ready(function() {
+                        var counted = <?= json_encode($counted_procedures, JSON_HEX_TAG|JSON_HEX_AMP); ?>;
+                        // saved values can hold html entities, the inputs show them decoded
+                        var decode = function(text) {
+                            return $('<textarea></textarea>').html(text).text();
+                        };
+                        // REDCap calls this once its own checks pass, right before submitting
+                        var submitForm = window.formSubmitDataEntry;
+                        window.formSubmitDataEntry = function() {
+                            var args = arguments;
+                            var names = [];
+                            var proc_count = Number($('[name="proc"]').val());
+                            for (var i = 1; i <= proc_count; i++) {
+                                names.push($('[name="procedure' + i + '"]').val());
+                            }
+                            var lost = counted.filter(function(name) {
+                                return !names.includes(decode(name));
+                            });
+                            if (lost.length == 0) {
+                                return submitForm.apply(this, args);
+                            }
+                            var list = $('<ul></ul>');
+                            lost.forEach(function(name) {
+                                list.append($('<li></li>').text(decode(name)));
+                            });
+                            simpleDialog("<p>These procedures were renamed or removed. Their counts on the Schedule of Events will be cleared when you save:</p>" + list.prop('outerHTML'),
+                                "Schedule of Events counts will be removed", null, 500, null, "Cancel", function() {
+                                    submitForm.apply(window, args);
+                                }, "Save");
+                        };
+                    });
+                </script>
+                <?php
+            }
         }
 		
 		if ($event_id == $this->getFirstEventId()) {
@@ -1801,14 +1939,36 @@ HEREDOC;
             $surveyLink = \REDCap::getSurveyLink($record, 'summary_review_page', $event_id);
             header("Location: $surveyLink");
         }
-    
-        if ($instrument === "schedule_of_event") {
-            // overwrite Procedures instrument with procedures information from Schedule of Event table
-            if (!empty($record)) {
-                $this->overwriteProceduresOnSOESaved($record);
-            }
-        }
     }
+
+	public function redcap_save_record($project_id, $record, $instrument, $event_id, $group_id, $survey_hash, $response_id, $repeat_instance) {
+		$this->initialize();
+
+		if ($instrument == $this->getBudgetForm()) {
+			// budget.js posts changed arms as soe-arm-N. REDCap skips post names with a dash when
+			// saving fields, and decodes html entities in post values, so do the same here
+			if (!isset($_POST['soe-arm-count'])) {
+				return;
+			}
+			$arm_count = (int)$_POST['soe-arm-count'];
+			$arms = [];
+			for ($arm_num = 1; $arm_num <= $arm_count; $arm_num++) {
+				if (!isset($_POST["soe-arm-$arm_num"])) {
+					continue;
+				}
+				$arm = json_decode(html_entity_decode($_POST["soe-arm-$arm_num"], ENT_QUOTES), true);
+				if (!is_array($arm)) {
+					\REDCap::logEvent($this->moduleName, "Schedule of Events arm $arm_num could not be read, so no arms were saved.", "", $record, $event_id);
+					return;
+				}
+				$arms[$arm_num] = $arm;
+			}
+			$this->saveSoeArms($record, $arms, $arm_count);
+		} elseif (in_array($instrument, [$this->getProceduresForm(), 'personnel_costs', $this->study_intake_form_name])) {
+			// procedures, effort rates and the IDC rate all feed the saved SoE
+			$this->syncSoeWithInstruments($record);
+		}
+	}
 	
 	//public function redcap_email($to, $from, $subject, $message, $cc, $bcc, $fromName, $attachments) {
 	//	$magic_text = 'LDVj89w3j4v9SJG43w4gsdkgjg4J';
