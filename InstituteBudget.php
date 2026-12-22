@@ -1175,7 +1175,17 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
   
 		// retrieve name of configured budget table field
 		$schedule_field = $this->getProjectSetting('budget_table_field');
-  
+
+		// the form is already rendered when this hook runs, so swap the field for a loading
+		// message right away instead of waiting for the table to build on document ready
+		?>
+		<script type="text/javascript">
+			$('#<?= $schedule_field; ?>-tr')
+				.before("<div id='budgetTable'><img src='<?= $this->getUrl('icons/progress_circle.gif'); ?>' alt=''> Loading Schedule of Events...</div>")
+				.hide();
+		</script>
+		<?php
+
 		// start buffering to catch getBudgetTable output (html)
 		ob_start();
         // TODO refactor when converting to twig
@@ -1224,9 +1234,8 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				// if (BudgetSurvey.soe_json.length > 0) {
 				// 	BudgetSurvey.soe_data = JSON.parse(BudgetSurvey.soe_json);
 				// }
-				var fieldname = BudgetSurvey.schedule_field;
-				$('#' + fieldname + '-tr').before("<div id='budgetTable'>" + BudgetSurvey.budget_table + "</div>")
-				$('#' + fieldname + '-tr').hide();
+				// replaces the loading message added above
+				$('#budgetTable').html(BudgetSurvey.budget_table);
 			});
 		</script>
 		<script type='text/javascript' src='<?= $this->getUrl('js/budget.js'); ?>'></script>
