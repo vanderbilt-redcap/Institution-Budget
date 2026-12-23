@@ -92,7 +92,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 				$fields[] = "cost$proc";
 				$fields[] = "cpt$proc";
 				$fields[] = "rtc_$proc";
-				$fields[] = "rtc_comments_$proc";
+				$fields[] = "comments_$proc";
 			}
 			$this->scheduleDataFields = $fields;
 		}
@@ -148,7 +148,7 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 					"cost" => $data["cost$proc_i"],
 					"cpt" => $data["cpt$proc_i"],
 					"routine_care_procedure_form" => $data["rtc_$proc_i"],
-					"comment" => $data["rtc_comments_$proc_i"]
+					"comment" => $data["comments_$proc_i"]
 				];
 			}
 		}
@@ -518,6 +518,129 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 		}
         
         return $armTotals;
+	}
+    
+	public function downloadScheduleOfEventsCsv($record) {
+		$budget_data = $this->getBudgetTableData($record);
+		if (empty($budget_data)) {
+			return;
+		}
+		$budget_data = json_decode($budget_data, true);
+		
+		$fields = ['idc_rate', 'proc'];
+		for ($proc = 1; $proc <= 100; $proc++) {
+			$fields[] = "procedure$proc";
+			$fields[] = "cpt$proc";
+			$fields[] = "cost$proc";
+			$fields[] = "comments_$proc";
+		}
+		$params = [
+			"project_id" => $this->getProjectId(),
+			"return_format" => "array",
+			"records" => "$record",
+			"fields" => $fields
+		];
+		$record_data = \REDCap::getData($params)[$record];
+		$idc_rate = 0;
+		$procedures = [];
+		if (!empty($record_data)) {
+			$record_data = reset($record_data);
+			$idc_rate = $record_data['idc_rate'];
+			// procedure info comes from the instrument fields so procedures added after the SoE was saved still show up
+			for ($proc = 1; $proc <= (int)$record_data['proc']; $proc++) {
+				$procedures[] = [
+					'name' => $record_data["procedure$proc"],
+					'cpt' => $record_data["cpt$proc"],
+					'cost' => $record_data["cost$proc"],
+					'comment' => $record_data["comments_$proc"]
+				];
+			}
+		}
+		
+		header('Content-Type: text/csv');
+		header("Content-Disposition: attachment; filename=\"schedule_of_events_$record.csv\"");
+		$out = fopen('php://output', 'w');
+		
+		foreach ($budget_data['arms'] as $arm_i => $arm) {
+			$visits = [];
+			foreach ($arm['visits'] as $visit_i => $visit) {
+				if (empty($visit)) {continue;}
+				$visit['procedure_map'] = array_column($visit['procedure_counts'], 'count', 'name');
+				$visit['effort_map'] = array_column($visit['effort_counts'], 'count', 'name');
+				$visits[$visit_i] = $visit;
+			}
+			
+			$arm_num = $arm_i + 1;
+			$arm_name = trim($arm['name'] ?? '');
+			$arm_label = "ARM $arm_num";
+			// only add the arm name if it says more than the arm number
+			if ($arm_name !== '' && $arm_name !== (string)$arm_num) {
+				$arm_label.= ': ' . $arm_name;
+			}
+			fputcsv($out, [$arm_label], ',', '"', '');
+			
+			$row = ['Procedure Name', 'CPT Code', 'Unit Cost'];
+			foreach ($visits as $visit_i => $visit) {
+				$row[] = "Visit $visit_i";
+			}
+			$row[] = 'Comments';
+			fputcsv($out, $row, ',', '"', '');
+			
+			foreach ($procedures as $procedure) {
+				$row = [$procedure['name'], $procedure['cpt'], $procedure['cost']];
+				foreach ($visits as $visit) {
+					$row[] = $visit['procedure_map'][$procedure['name']] ?? 0;
+				}
+				$row[] = $procedure['comment'];
+				fputcsv($out, $row, ',', '"', '');
+			}
+			// blank cells keep the visit columns lined up under the procedure table's visit headers
+			$row = ['Total $$', '', ''];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['procedure_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			$row = ['Effort Costs', '', 'Cost per Hour'];
+			foreach ($visits as $visit_i => $visit) {
+				$row[] = "Visit $visit_i";
+			}
+			fputcsv($out, $row, ',', '"', '');
+			foreach ($budget_data['efforts'] as $effort) {
+				// effort names are field labels like "Cost (PI)", only keep the role in the parentheses
+				$effort_label = preg_match('/\((.+)\)/', $effort['name'], $matches) ? $matches[1] : $effort['name'];
+				$row = [$effort_label, '', $effort['cost']];
+				foreach ($visits as $visit) {
+					$row[] = number_format((float)($visit['effort_map'][$effort['name']] ?? 0), 1);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			$row = ['Total Effort $$', '', ''];
+			foreach ($visits as $visit) {
+				$row[] = self::round2Dec($visit['summary_totals']['effort_total']);
+			}
+			fputcsv($out, $row, ',', '"', '');
+			
+			fwrite($out, "\n");
+			fputcsv($out, ['Costs Summary'], ',', '"', '');
+			$summary_rows = [
+				'Procedural + Effort = Visit Total' => 'total',
+				"IDC ($idc_rate%) x Visit Total = IDC for Visit" => 'idc_percent',
+				'IDC for Visit + Visit Total = Total w/IDC' => 'idc_total'
+			];
+			foreach ($summary_rows as $label => $key) {
+				$row = [$label, '', ''];
+				foreach ($visits as $visit) {
+					$row[] = self::round2Dec($visit['summary_totals'][$key]);
+				}
+				fputcsv($out, $row, ',', '"', '');
+			}
+			
+			fwrite($out, "\n");
+		}
+		
+		fclose($out);
 	}
     
     public static function round2Dec($number) {
@@ -1018,6 +1141,9 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 	
 	public function replaceCCSummaryReviewField($record, $instance, $event_id) {
 		$cc_html_url = $this->getUrl("cc_summary.php");
+		$soe_csv_url = $this->getUrl("php/downloadScheduleOfEvents.php") . "&record=$record";
+		// csv has nothing to download until the SoE is saved
+		$soe_csv_disabled = empty($this->getBudgetTableData($record)) ? 'disabled' : '';
 		$cc_replace_field = "summary_review_upload";
 		?>
 		<script type="text/javascript">
@@ -1039,9 +1165,10 @@ class InstituteBudget extends \ExternalModules\AbstractExternalModule {
 						div.html(data);
 					});
 				}
-				// print button goes with the survey buttons at the end of the page
+				// csv and print buttons go with the survey buttons at the end of the page
+				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget soe_csv' <?= $soe_csv_disabled; ?> onclick='window.location.href=\"<?= $soe_csv_url; ?>\";return false;'>Schedule of Events CSV</button></td></tr>");
 				$("tr.surveysubmit tbody").append("<tr><td colspan='2' style='text-align:center;padding:1px 0px 6px 0px;'><button type='button' class='jqbutton nowrap ui-button ui-corner-all ui-widget print_summary' onclick='window.print();return false;'>Print PDF</button></td></tr>");
-				$("button.print_summary").button();
+				$("button.soe_csv, button.print_summary").button();
 			});
 		</script>
 		<?php
@@ -1252,7 +1379,7 @@ HEREDOC;
 			$data_to_save["procedure$i1"] = $procedure['name'];
 			$data_to_save["cost$i1"] = $cost;
 			$data_to_save["cpt$i1"] = $procedure['cpt'];
-			$data_to_save["rtc_comments_$i1"] = $procedure['comment'];
+			$data_to_save["comments_$i1"] = $procedure['comment'];
 			if ($procedure['routine_care'] != "1") {
 				$data_to_save["rtc_$i1"] = '0';
 			} else {
